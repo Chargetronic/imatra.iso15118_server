@@ -239,6 +239,11 @@ func PowerSetTopic(device string) string {
 // or none comes. Held by the device for DurationS or until its TTL ends
 // without renewal; then the station's PWM again (charging never stays off
 // because the link was lost). LimitA 0 without Pause clears the limit.
+//
+// A pause carries LimitA 6 (the PWM minimum), not 0 (29.11.2026): a device
+// from before the pause reads only LimitA, and 0 there meant "no limit" —
+// the EV would charge at the station's full PWM. With 6 it charges at the
+// minimum; a device that knows Pause ignores LimitA in a pause.
 type PowerSet struct {
 	V         int     `json:"v"`
 	Ver       int64   `json:"ver"`

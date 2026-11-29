@@ -61,6 +61,13 @@ const (
 
 	// Business rule "supply": a charging window for the device's own battery.
 	SupplyWindow = "device.supply_window"
+
+	// Power model (ADR-006). An EV left a session in which it was offered one
+	// phase only (it ended after ServiceDiscovery, or asked for three phases):
+	// the next session of the plug-in is offered both. A device that does not
+	// know the pause in basic mode holds the PWM minimum instead.
+	PhasesRejected   = "phases.rejected"
+	PauseUnsupported = "pause.unsupported"
 )
 
 // Event before it gets its place in the feed (dseq, id).

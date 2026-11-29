@@ -68,6 +68,7 @@ type engine struct {
 	mu     sync.Mutex
 	expiry map[string]*time.Timer // per device: re-check when its limit expires
 	nextAt map[string]time.Time   // per device: when the limit in force changes next (limit end, profile period)
+	paused map[string]int64       // per device: the pause command already reported as not supported
 	final  finalReads
 	supply supplyState
 
@@ -153,6 +154,7 @@ func main() {
 		renew:   time.Duration(envF("DEVICE_TTL_RENEW_S", 300) * float64(time.Second)),
 		expiry:  map[string]*time.Timer{},
 		nextAt:  map[string]time.Time{},
+		paused:  map[string]int64{},
 		final:   newFinalReads(),
 		supply:  supplyState{last: map[string]time.Time{}},
 		c:       newCaches(),
@@ -302,6 +304,9 @@ func (e *engine) onUp(_ mqtt.Client, m mqtt.Message) {
 		if up.Reason != "" {
 			reason = up.Reason
 		}
+		if sess, err := e.st.Load(ctx, device, up.Conn); err == nil && sess != nil {
+			e.phasesLeft(ctx, device, sess.ID, sess.State, e.stationConfig(ctx, device), at)
+		}
 		if err := e.st.Close(ctx, device, up.Conn, reason); err != nil {
 			log.Error("close session", "err", err)
 		}
@@ -425,6 +430,9 @@ func (e *engine) onUp(_ mqtt.Client, m mqtt.Message) {
 		log.Error("save session", "err", err)
 		return
 	}
+	if sess.State.Phase == secc.PhaseEnded {
+		e.phasesLeft(ctx, device, sess.ID, sess.State, cfg, at)
+	}
 	tm.mark("step+save")
 	down := &tunnel.Down{Conn: up.Conn, Seq: up.Seq, PT: exi.PayloadEXI, EXI: res.EXI, Close: res.Close, TSrvRx: tSrvRx, CL: cl}
 	e.publish(device, down)
@@ -532,6 +540,15 @@ func (e *engine) onCP(_ mqtt.Client, m mqtt.Message) {
 		// command's current, not the one before it.
 		if cfg := e.stationConfig(ctx, device); cfg.CommandID != 0 && math.Abs(*st.LimitA-basicLimit(cfg)) < 0.05 {
 			e.confirm(ctx, device, sid, cfg.CommandID, "cp_report", "applied", at, st.Plug)
+		} else if cfg.CommandID != 0 && math.Abs(*st.LimitA-control.BasicMinA) < 0.05 {
+			// a pause held as 6 A: the device does not know the pause
+			// (tunnel.PowerSet); the EV charges at the minimum, the pause is
+			// not confirmed. Reported once per command.
+			if _, pause, _ := cfg.BasicCurrent(); pause && e.firstPauseReport(device, cfg.CommandID) {
+				e.emit(ctx, events.Event{Type: events.PauseUnsupported, Device: device, SessionID: sid, Time: at,
+					Plug: st.Plug, Data: map[string]any{"command_id": cfg.CommandID, "held_a": control.BasicMinA}})
+				e.log.Warn("pause not supported by the device: holds the minimum", "device", device, "command", cfg.CommandID)
+			}
 		}
 	}
 	supersedes := ""
@@ -691,6 +708,11 @@ func (e *engine) stationConfig(ctx context.Context, device string) secc.Config {
 // config, limit expiry), so a cached value is never older than the last change.
 func (e *engine) stationDefaults(ctx context.Context, cfg secc.Config, device string) secc.Config {
 	cfg = applyRules(cfg, e.deviceRules(ctx, device)) // business rules: rating, installation, phases, phases_auto, notify delay
+	if both, err := e.db.PhasesBoth(ctx, device); err != nil {
+		e.log.Warn("phases fallback", "device", device, "err", err)
+	} else {
+		cfg.OfferBoth = both // an EV left a one-phase offer in this plug-in
+	}
 	if cfg.EVSEID == e.def.EVSEID && os.Getenv("EVSE_ID") == "" {
 		cfg.EVSEID = "FI*CTR*E" + strings.ToUpper(strings.ReplaceAll(device, "-", ""))
 	}
@@ -842,6 +864,41 @@ func (e *engine) nextChange(device string) time.Time {
 		return t
 	}
 	return time.Time{}
+}
+
+// phasesLeft: an EV left a session in which it was offered one phase only
+// (secc.State.SinglePhaseLeft): the rest of the plug-in is offered both, and
+// the feed says so once per plug-in (phases.rejected). An EV must pick one
+// of the offered modes (V2G2-476), and every EV charges on one phase; this
+// keeps the digital session for an EV stack that does not.
+func (e *engine) phasesLeft(ctx context.Context, device, sid string, st *secc.State, cfg secc.Config, at time.Time) {
+	stage, left := st.SinglePhaseLeft(cfg)
+	if !left {
+		return
+	}
+	changed, err := e.db.SetPhasesBoth(ctx, device)
+	if err != nil {
+		e.log.Warn("phases fallback", "device", device, "err", err)
+		return
+	}
+	e.dropStation(device) // the next session reads the fallback
+	if !changed {
+		return
+	}
+	e.emit(ctx, events.Event{Type: events.PhasesRejected, Device: device, SessionID: sid, Time: at, Plug: st.Plug,
+		Data: map[string]any{"offered_phases": 1, "stage": stage, "evcc_id": st.EV.EVCCID, "next_offer": "both"}})
+	e.log.Warn("EV left a one-phase offer: both phases for the rest of the plug-in", "device", device, "stage", stage)
+}
+
+// firstPauseReport: true once per device and pause command.
+func (e *engine) firstPauseReport(device string, commandID int64) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.paused[device] == commandID {
+		return false
+	}
+	e.paused[device] = commandID
+	return true
 }
 
 // basicLimit: the current basic mode holds for cfg (0: a pause).
@@ -1058,6 +1115,11 @@ func (e *engine) limitEvent(device string, cfg secc.Config, why string) events.E
 	}
 	if l.W != nil {
 		d["limit_w"] = *l.W
+		// Watts become amps per phase with the session's phases in a digital
+		// session; in basic mode (PWM) the phases the EV draws on are not
+		// known, so the station's are taken: an EV on one phase of a
+		// three-phase station gets a third of limit_w (never more).
+		d["basic_phases"] = cfg.Phases
 	}
 	if cfg.ProfID != 0 && cfg.CommandID == 0 {
 		d["source"], d["profile_id"] = "profile", cfg.ProfID
@@ -1086,6 +1148,11 @@ func (e *engine) sendPower(device string, cfg secc.Config) {
 		// basic mode: the limit raised to the PWM minimum (6 A); 0 a pause:
 		// PWM off, X1 (constant +12 V)
 		p.CommandID, p.LimitA, p.Pause = cfg.CommandID, limit, pause
+		if pause {
+			// never 0 in a pause: 0 is "no limit" for a device that does not
+			// know Pause (tunnel.PowerSet); the PWM minimum instead
+			p.LimitA = control.BasicMinA
+		}
 		until := cfg.LimitUntil
 		if cfg.CommandID == 0 { // from a profile: until the next change (or the TTL)
 			until = e.nextChange(device)

@@ -44,7 +44,9 @@
     "device.unbound",
     "device.revoked",
     "system.registry_mismatch",
-    "device.supply_window"
+    "device.supply_window",
+    "phases.rejected",
+    "pause.unsupported"
    ]
   },
   "schema_ver": {
@@ -482,6 +484,10 @@
        "profile_id": {
         "type": "integer",
         "description": "source profile: the charging profile in force"
+       },
+       "basic_phases": {
+        "type": "integer",
+        "description": "with limit_w: the phases used to convert it in basic mode (PWM, the station's); in a digital session the session's phases"
        }
       },
       "required": [
@@ -941,6 +947,77 @@
         "description": "the window's limit (source device_supply)"
        }
       }
+     }
+    }
+   }
+  },
+  {
+   "if": {
+    "properties": {
+     "type": {
+      "const": "phases.rejected"
+     }
+    }
+   },
+   "then": {
+    "properties": {
+     "data": {
+      "type": "object",
+      "description": "an EV left a session in which it was offered one phase only on a three-phase station; the rest of the plug-in is offered both (ADR-006). Once per plug-in.",
+      "properties": {
+       "offered_phases": {
+        "const": 1
+       },
+       "stage": {
+        "enum": [
+         "service_discovery",
+         "charge_parameter_discovery"
+        ],
+        "description": "service_discovery: the EV ended the session without asking for a mode; charge_parameter_discovery: it asked for three phases and was refused"
+       },
+       "evcc_id": {
+        "type": "string"
+       },
+       "next_offer": {
+        "const": "both"
+       }
+      },
+      "required": [
+       "offered_phases",
+       "stage",
+       "next_offer"
+      ],
+      "additionalProperties": true
+     }
+    }
+   }
+  },
+  {
+   "if": {
+    "properties": {
+     "type": {
+      "const": "pause.unsupported"
+     }
+    }
+   },
+   "then": {
+    "properties": {
+     "data": {
+      "type": "object",
+      "description": "a pause in basic mode reached a device that does not know the pause: it holds the PWM minimum (held_a) and the EV charges at it; the pause stays unconfirmed. Once per command.",
+      "properties": {
+       "command_id": {
+        "type": "integer"
+       },
+       "held_a": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "command_id",
+       "held_a"
+      ],
+      "additionalProperties": true
      }
     }
    }

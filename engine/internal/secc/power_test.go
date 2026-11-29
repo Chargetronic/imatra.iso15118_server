@@ -119,6 +119,50 @@ func TestOfferOnePhase(t *testing.T) {
 	}
 }
 
+// The phases fallback (ADR-006, 29.11.2026): an EV that left a one-phase
+// offer — refused when it asked for three phases, or gone after
+// ServiceDiscovery — gets both phases for the rest of the plug-in.
+func TestSinglePhaseLeft(t *testing.T) {
+	c := cfg
+	c.ProfPhases = 1
+	st, _ := replay(t, c) // the recorded EV asks for three phases: refused
+	if stage, left := st.SinglePhaseLeft(c); !left || stage != "charge_parameter_discovery" {
+		t.Fatalf("refused three-phase request: %q %v", stage, left)
+	}
+	// gone after ServiceDiscovery: no mode asked for
+	gone := &State{OfferedPhases: 1, Phase: PhasePaymentSel}
+	if stage, left := gone.SinglePhaseLeft(c); !left || stage != "service_discovery" {
+		t.Fatalf("left after ServiceDiscovery: %q %v", stage, left)
+	}
+	// not a rejection: both offered, a one-phase station, a mode agreed
+	both := &State{OfferedPhases: 3, Phase: PhasePaymentSel}
+	m := exi.ModeACSingle
+	agreed := &State{OfferedPhases: 1, Phase: PhaseEnded}
+	agreed.EV.EnergyMode = &m
+	one := c
+	one.Phases = 1
+	for i, x := range []struct {
+		st *State
+		c  Config
+	}{{both, c}, {gone, one}, {agreed, c}} {
+		if _, left := x.st.SinglePhaseLeft(x.c); left {
+			t.Fatalf("case %d taken for a rejection", i)
+		}
+	}
+	// the fallback: both phases whatever the profile says
+	c.OfferBoth = true
+	if c.OfferPhases() != 3 {
+		t.Fatal("OfferBoth ignored")
+	}
+	st2, res := replay(t, c)
+	if len(res["ServiceDiscoveryReq"].EnergyModes) != 2 || st2.OfferedPhases != 3 {
+		t.Fatal("fallback session offers both")
+	}
+	if cpd := res["ChargeParameterDiscoveryReq"]; cpd.ResponseCode == exi.RCFailedWrongEnergyTransferMode {
+		t.Fatal("three-phase request refused under the fallback")
+	}
+}
+
 // The local termination's StopCharging carries the rule's delay.
 func TestNotifyMaxDelay(t *testing.T) {
 	c := cfg

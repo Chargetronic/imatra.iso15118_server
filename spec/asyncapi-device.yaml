@@ -510,8 +510,8 @@ components:
         v: { $ref: '#/components/schemas/ProtocolVersion' }
         ver: { type: integer, format: int64 }
         command_id: { type: integer, format: int64 }
-        limit_a: { type: number, minimum: 0, description: 'Current limit, A; 0 without `pause` clears it. Never above the station PWM; never below 6 A, the PWM minimum (the server raises a lower limit to it)' }
-        pause: { type: boolean, default: false, description: 'Pause (ADR-006): the PWM off towards the EV, X1 (constant +12 V) — the EV stops drawing current and stays plugged in; back to the PWM when a limit or none comes. The device reports `cp` with out X1. On TTL expiry the pause ends like a limit: the station PWM again' }
+        limit_a: { type: number, minimum: 0, description: 'Current limit, A; 0 without `pause` clears it. Never above the station PWM; never below 6 A, the PWM minimum (the server raises a lower limit to it). In a pause the server sends 6 (not 0): a device that does not know `pause` then holds the minimum instead of reading 0 as "no limit"' }
+        pause: { type: boolean, default: false, description: 'Pause (ADR-006): the PWM off towards the EV, X1 (constant +12 V) — the EV stops drawing current and stays plugged in; back to the PWM when a limit or none comes. The device reports `cp` with out X1; `limit_a` is then ignored. On TTL expiry the pause ends like a limit: the station PWM again' }
         duration_s: { type: integer, description: 'Held this long, even offline' }
         ttl_s: { type: integer, description: 'Dropped earlier if not renewed' }
         t_srv: { $ref: '#/components/schemas/Micros' }
