@@ -68,6 +68,17 @@ restart of the session to change the phases is a workaround, not a function of t
 standard). In ISO 15118-20 the change while charging goes through ServiceRenegotiation
 (next part).
 
+**Phases fallback** (29.11.2026). Every EV charges on one phase (many stations have only
+one), and an EV must pick one of the offered modes (V2G2-476). An EV stack that does not —
+one that ends the session after a one-phase ServiceDiscoveryRes, as the Josev EV simulator
+does when its configured mode is not offered, or one that asks for three phases and is
+refused — must not lose its digital charging for it. Such a session (offered one phase on a
+three-phase station, ended before a mode was agreed) makes the rest of the plug-in offered
+both modes (`devices.phases_both`, cleared with the plug-in); the feed gets `phases.rejected`
+once per plug-in, with the stage and the EVCCID (facts per EV belong to the service layer).
+Accepting a three-phase request after a one-phase offer is a workaround and waits for
+stage 2 (EVerest's handling first).
+
 **Principle** (decision 28.11.2026): the standard's own mechanisms first; workarounds (a
 session restart for the phases in ISO 15118-2, breaking the CP line, E/F restarts) only
 after stable operation, tested on EVs or taken from a trusted reference such as EVerest.
@@ -92,6 +103,12 @@ ServiceRenegotiation for the phases), the check that the EV keeps to the limit.
 - Contracts change (**contract** in the changelog): `/v1` limits and activations (0, W),
   charging profiles; `power/set` `pause`; schema 004; the rules `phases_auto` and
   `notify_max_delay_s`; `limit.changed` data.
-- A device without the `pause` field in its firmware treats a pause as "limit cleared" in
-  basic mode: it charges on the station PWM. The pause in digital sessions needs no device
-  change (EVSEMaxCurrent 0 in the pair).
+- A pause in basic mode is sent as `limit_a` 6 with `pause` (29.11.2026; first it was
+  `limit_a` 0): a device without the `pause` field reads only `limit_a`, and 0 there means
+  "limit cleared" — it would charge on the station's full PWM. With 6 it holds the PWM
+  minimum; the pause stays unconfirmed and the feed gets `pause.unsupported` once per
+  command. The pause in digital sessions needs no device change (EVSEMaxCurrent 0 in the
+  pair).
+- A limit in watts in basic mode is converted with the station's phases (the PWM does not
+  tell the EV's): an EV on one phase of a three-phase station gets a third of it, never more;
+  `limit.changed` carries `basic_phases`.

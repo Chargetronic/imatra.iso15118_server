@@ -70,6 +70,10 @@ type Config struct {
 	// PhasesAuto: the rule phases_auto (one phase when the power allowed is
 	// below the three-phase minimum of the EV).
 	PhasesAuto bool `json:"phases_auto,omitempty"`
+	// OfferBoth: offer one and three phases whatever the profile or the rule
+	// says: an EV left an earlier session of this plug-in in which it was
+	// offered one phase only (phases.rejected). Until the unplug.
+	OfferBoth bool `json:"offer_both,omitempty"`
 	// NotifyMaxDelayS: NotificationMaxDelay of the notifications to the EV
 	// (rule notify_max_delay_s).
 	NotifyMaxDelayS int `json:"notify_max_delay_s,omitempty"`
@@ -391,9 +395,36 @@ func (cfg Config) BasicCurrent() (limit float64, pause, has bool) {
 // offerPhases: phases offered to the EV now (ServiceDiscovery): the
 // profile's number_phases or the rule phases_auto, within the station's.
 func (cfg Config) offerPhases() int {
+	if cfg.OfferBoth && cfg.Phases == 3 {
+		return 3 // the fallback of the plug-in: both modes (phases.rejected)
+	}
 	l := cfg.Limit()
 	return control.Phases(cfg.Phases, l.Phases, cfg.PhasesAuto, l, cfg.MaxCurrentA, cfg.NominalVoltageV, nil)
 }
+
+// SinglePhaseLeft: the session was offered one phase only on a three-phase
+// station and ended before an energy transfer mode was agreed (the EV left
+// after ServiceDiscovery, or asked for three phases and was refused). The
+// next session of the plug-in is then offered both (ADR-006): an EV must
+// pick from the offered modes (V2G2-476), but a faulty EV stack must not
+// lose its digital session for it. stage: where it left.
+func (st *State) SinglePhaseLeft(cfg Config) (stage string, left bool) {
+	if st == nil || st.OfferedPhases != 1 || cfg.Phases != 3 || st.EV.EnergyMode != nil {
+		return "", false
+	}
+	if st.EndReason == reasonThreePhaseRefused {
+		return "charge_parameter_discovery", true // asked for three phases, refused
+	}
+	switch st.Phase {
+	case PhasePaymentSel, PhaseAuthorization, PhaseChargeParam:
+		return "service_discovery", true // left without asking for a mode
+	}
+	return "", false
+}
+
+// reasonThreePhaseRefused: EndReason of a ChargeParameterDiscovery refused
+// because the EV asked for three phases where one was offered.
+const reasonThreePhaseRefused = "three-phase requested, one phase offered"
 
 // OfferPhases: the phases a session starting now is offered.
 func (cfg Config) OfferPhases() int { return cfg.offerPhases() }
@@ -509,7 +540,7 @@ func stepISO2(st *State, cfg Config, env Env, q *exi.Request) (*exi.Response, []
 			offered = cfg.offerPhases()
 		}
 		if *q.RequestedEnergyTransferMode == exi.ModeACThree && offered != 3 {
-			return fail(exi.RCFailedWrongEnergyTransferMode, "three-phase requested, one phase offered")
+			return fail(exi.RCFailedWrongEnergyTransferMode, reasonThreePhaseRefused)
 		}
 		m := *q.RequestedEnergyTransferMode
 		st.EV.EnergyMode = &m

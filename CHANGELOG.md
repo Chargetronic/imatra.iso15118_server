@@ -23,7 +23,14 @@ Changes to a contract (device protocol, registry and rules, database schema,
     may be given in watts (`limit_w`); a limit in watts is converted with
     the phases of each session, not the default phases and 230 V.
   - Basic mode: `power/set` has `pause` — the PWM off towards the EV (X1,
-    constant +12 V); the device reports `cp` with out `X1`.
+    constant +12 V); the device reports `cp` with out `X1`. A pause carries
+    `limit_a` 6, not 0: a device that does not know `pause` holds the PWM
+    minimum instead of reading 0 as "no limit"; the feed then gets
+    `pause.unsupported`.
+  - Phases fallback: an EV that leaves a one-phase offer (ends the session
+    after ServiceDiscovery, or asks for three phases and is refused) is
+    offered both phases for the rest of the plug-in; `phases.rejected` in the
+    feed. Schema 005 (`devices.phases_both`).
   - Phases: only `AC_single_phase_core` is offered when the charging
     profile in force sets `number_phases` 1, or the new rule `phases_auto`
     decides so; a three-phase request is then refused
@@ -33,7 +40,8 @@ Changes to a contract (device protocol, registry and rules, database schema,
     (FAILED_ChargingProfileInvalid, V2G2-224).
   - NotificationMaxDelay of StopCharging from the new rule
     `notify_max_delay_s` (default 60 s; was 0).
-  - `limit.changed` data: `pause`, `limit_w`, `requested_w`, `offer_phases`,
+  - `limit.changed` data: `pause`, `limit_w` (with `basic_phases`: the phases a
+    limit in watts is converted with in basic mode), `requested_w`, `offer_phases`,
     `profile_id`; `command.applied` (twin) carries what the session's EV was
     given and `raised_to_ev_min`.
 

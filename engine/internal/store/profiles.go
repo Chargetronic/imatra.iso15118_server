@@ -81,8 +81,31 @@ func (s *Store) PlugIn(ctx context.Context, device string) (*time.Time, error) {
 	return &t.Time, nil
 }
 
-// SetPlugIn: the device's plug-in started at t, or ended (nil).
+// SetPlugIn: the device's plug-in started at t, or ended (nil). A new
+// plug-in, or none, starts without the phases fallback.
 func (s *Store) SetPlugIn(ctx context.Context, device string, t *time.Time) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE devices SET plugged_at = $2 WHERE device_id = $1`, device, t)
+	_, err := s.db.ExecContext(ctx, `UPDATE devices SET plugged_at = $2, phases_both = false WHERE device_id = $1`, device, t)
 	return err
+}
+
+// PhasesBoth: the plug-in is offered one and three phases (an EV left a
+// one-phase offer in it; secc.State.SinglePhaseLeft).
+func (s *Store) PhasesBoth(ctx context.Context, device string) (bool, error) {
+	var b bool
+	err := s.db.QueryRowContext(ctx, `SELECT phases_both FROM devices WHERE device_id = $1`, device).Scan(&b)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return b, err
+}
+
+// SetPhasesBoth: offer both phases for the rest of the plug-in. True when it
+// changed (the first rejection of the plug-in).
+func (s *Store) SetPhasesBoth(ctx context.Context, device string) (bool, error) {
+	r, err := s.db.ExecContext(ctx, `UPDATE devices SET phases_both = true WHERE device_id = $1 AND NOT phases_both`, device)
+	if err != nil {
+		return false, err
+	}
+	n, _ := r.RowsAffected()
+	return n > 0, nil
 }
