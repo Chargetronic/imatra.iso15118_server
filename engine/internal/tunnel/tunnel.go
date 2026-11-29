@@ -233,13 +233,18 @@ func PowerSetTopic(device string) string {
 }
 
 // PowerSet: the current limit in basic mode (no HLC: the device masks the
-// station PWM to LimitA / 0.6 %). Held by the device for DurationS or until
-// its TTL ends without renewal; LimitA 0 clears it.
+// station PWM to LimitA / 0.6 %; LimitA is never below 6 A, the PWM
+// minimum). Pause: the PWM off on the EV side, X1 (constant +12 V): the EV
+// stops drawing current and stays plugged in; back to the PWM when a limit
+// or none comes. Held by the device for DurationS or until its TTL ends
+// without renewal; then the station's PWM again (charging never stays off
+// because the link was lost). LimitA 0 without Pause clears the limit.
 type PowerSet struct {
 	V         int     `json:"v"`
 	Ver       int64   `json:"ver"`
 	CommandID int64   `json:"command_id,omitempty"`
 	LimitA    float64 `json:"limit_a"`
+	Pause     bool    `json:"pause,omitempty"`
 	DurationS int     `json:"duration_s,omitempty"`
 	TTLS      int     `json:"ttl_s"`
 	TSrv      int64   `json:"t_srv"`

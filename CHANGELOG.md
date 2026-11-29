@@ -9,6 +9,45 @@ Changes to a contract (device protocol, registry and rules, database schema,
 
 ## [Unreleased]
 
+### Changed
+
+- Power model ([ADR-006](docs/adr/adr-006-power-model.md)). **contract**
+  - The schedule given to the EV (PMaxSchedule) is the station's ceiling,
+    not the limit at ChargeParameterDiscovery: a raise of the limit now
+    reaches a session started under a lower one (the EV keeps to PMax,
+    V2G2-315). The limit in force is EVSEMaxCurrent in every Charging Loop
+    answer, as before.
+  - No 6 A floor for limits and activations: 0 is a pause; a value above 0
+    but below the EV's minimum (EVMinCurrent) is raised to it in a digital
+    session and to 6 A in basic mode. Limits and activation power levels
+    may be given in watts (`limit_w`); a limit in watts is converted with
+    the phases of each session, not the default phases and 230 V.
+  - Basic mode: `power/set` has `pause` — the PWM off towards the EV (X1,
+    constant +12 V); the device reports `cp` with out `X1`.
+  - Phases: only `AC_single_phase_core` is offered when the charging
+    profile in force sets `number_phases` 1, or the new rule `phases_auto`
+    decides so; a three-phase request is then refused
+    (FAILED_WrongEnergyTransferMode, V2G2-476). Applies from the next
+    session.
+  - The EV's ChargingProfile above PMax is refused
+    (FAILED_ChargingProfileInvalid, V2G2-224).
+  - NotificationMaxDelay of StopCharging from the new rule
+    `notify_max_delay_s` (default 60 s; was 0).
+  - `limit.changed` data: `pause`, `limit_w`, `requested_w`, `offer_phases`,
+    `profile_id`; `command.applied` (twin) carries what the session's EV was
+    given and `raised_to_ev_min`.
+
+### Added
+
+- Charging profiles as in OCPP 2.0.1 Smart Charging:
+  `PUT/GET/DELETE /v1/devices/{id}/charging-profiles` (ChargingStationMaxProfile,
+  TxDefaultProfile, TxProfile; stack levels; Absolute, Recurring, Relative;
+  periods in A or W with `number_phases`), `GET /v1/devices/{id}/composite-schedule`.
+  The engine follows the composite schedule with a timer on each change; a
+  TxProfile ends with its plug-in. **contract** (schema 004)
+- Fleet generator: the simulated EV picks one of the energy transfer modes
+  offered and follows a basic-mode pause.
+
 ### Fixed
 
 - Device view: a limit the device confirmed could show as not confirmed

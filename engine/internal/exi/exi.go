@@ -209,13 +209,15 @@ const (
 	RCFailedUnknownSession          = 7
 	RCFailedPaymentSelection        = 9
 	RCFailedWrongChargeParameter    = 16
+	RCFailedTariffSelectionInvalid  = 18
+	RCFailedChargingProfileInvalid  = 19
 	RCFailedWrongEnergyTransferMode = 22
 )
 
 var rcNames = map[int]string{0: "OK", 1: "OK_NewSessionEstablished", 2: "OK_OldSessionJoined",
 	4: "FAILED", 5: "FAILED_SequenceError", 6: "FAILED_ServiceIDInvalid", 7: "FAILED_UnknownSession",
 	8: "FAILED_ServiceSelectionInvalid", 9: "FAILED_PaymentSelectionInvalid",
-	16: "FAILED_WrongChargeParameter", 21: "FAILED_NoChargeServiceSelected",
+	16: "FAILED_WrongChargeParameter", 18: "FAILED_TariffSelectionInvalid", 19: "FAILED_ChargingProfileInvalid", 21: "FAILED_NoChargeServiceSelected",
 	22: "FAILED_WrongEnergyTransferMode"}
 
 func RCName(rc int) string {

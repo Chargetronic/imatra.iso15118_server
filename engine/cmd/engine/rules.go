@@ -49,8 +49,10 @@ func (e *engine) deviceRules(ctx context.Context, device string) rules.Set {
 func applyRules(cfg secc.Config, r rules.Set) secc.Config {
 	cfg.MaxCurrentA = r.MaxCurrent(cfg.MaxCurrentA)
 	if r.Phases != nil && *r.Phases < max(cfg.Phases, 1) {
-		cfg.Phases = *r.Phases
+		cfg.Phases = *r.Phases // the installation's maximum: profiles and phases_auto choose within it
 	}
+	cfg.PhasesAuto = r.PhasesAuto
+	cfg.NotifyMaxDelayS = r.NotifyMaxDelayS
 	return cfg
 }
 
