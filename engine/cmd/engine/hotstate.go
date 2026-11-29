@@ -8,7 +8,8 @@ package main
 // from Postgres:
 //
 //	st:<device>  hash  cfg   station settings (JSON, without the limit)
-//	                   cmd, lim, prio, until (unix ms), src: the limit in force
+//	                   cmd, lim, limw, prio, until (unix ms), src: the limit in force
+//	                   (lim amps per phase, limw watts; both 0: a pause)
 //
 // Written once when a device is first needed (from Postgres), then kept up
 // to date by whoever issues a command: an activation stage writes its limits
@@ -34,7 +35,7 @@ const hotTTL = time.Hour // settings are re-read from Postgres at least hourly
 
 func hotKey(d string) string { return "st:" + d }
 
-// hotLimit: KEYS st:<dev>; ARGV cmd, limit A, priority, until ms, source.
+// hotLimit: KEYS st:<dev>; ARGV cmd, limit A, priority, until ms, source, limit W.
 // Writes the limit if the record exists and the new limit wins over the one
 // stored (higher priority, or same priority and newer command, or the stored
 // one expired). 1 written, 0 no record, -1 a stronger limit holds.
@@ -46,7 +47,7 @@ local cur = redis.call('HMGET', KEYS[1], 'cmd', 'prio', 'until')
 local cc, cp, cu = tonumber(cur[1] or '0'), tonumber(cur[2] or '0'), tonumber(cur[3] or '0')
 local nc, np = tonumber(ARGV[1]), tonumber(ARGV[3])
 if cc ~= 0 and cu > now and (cp > np or (cp == np and cc >= nc)) then return -1 end
-redis.call('HSET', KEYS[1], 'cmd', ARGV[1], 'lim', ARGV[2], 'prio', ARGV[3], 'until', ARGV[4], 'src', ARGV[5])
+redis.call('HSET', KEYS[1], 'cmd', ARGV[1], 'lim', ARGV[2], 'prio', ARGV[3], 'until', ARGV[4], 'src', ARGV[5], 'limw', ARGV[6] or '0')
 return 1`)
 
 func (e *engine) vk() *redis.Client {
@@ -66,11 +67,12 @@ func (e *engine) hotGet(ctx context.Context, c *redis.Client, device string) (se
 	if json.Unmarshal([]byte(h["cfg"]), &cfg) != nil {
 		return secc.Config{}, false
 	}
-	cfg.LimitA, cfg.CommandID = 0, 0
+	cfg.LimitA, cfg.LimitW, cfg.CommandID = 0, 0, 0
 	until, _ := strconv.ParseInt(h["until"], 10, 64)
 	if cmd, _ := strconv.ParseInt(h["cmd"], 10, 64); cmd != 0 && until > time.Now().UnixMilli() {
 		cfg.CommandID = cmd
 		cfg.LimitA, _ = strconv.ParseFloat(h["lim"], 64)
+		cfg.LimitW, _ = strconv.ParseFloat(h["limw"], 64)
 		cfg.LimitPrio, _ = strconv.Atoi(h["prio"])
 		cfg.LimitSource = h["src"]
 		cfg.LimitUntil = time.UnixMilli(until)
@@ -81,7 +83,7 @@ func (e *engine) hotGet(ctx context.Context, c *redis.Client, device string) (se
 // hotPut: the record as read from Postgres.
 func (e *engine) hotPut(ctx context.Context, c *redis.Client, device string, cfg secc.Config) {
 	base := cfg
-	base.LimitA = 0
+	base.LimitA, base.LimitW = 0, 0
 	raw, _ := json.Marshal(base)
 	until := int64(0)
 	if cfg.CommandID != 0 {
@@ -89,7 +91,7 @@ func (e *engine) hotPut(ctx context.Context, c *redis.Client, device string, cfg
 	}
 	p := c.TxPipeline()
 	p.Del(ctx, hotKey(device))
-	p.HSet(ctx, hotKey(device), "cfg", raw, "cmd", cfg.CommandID, "lim", cfg.LimitA, "prio", cfg.LimitPrio,
+	p.HSet(ctx, hotKey(device), "cfg", raw, "cmd", cfg.CommandID, "lim", cfg.LimitA, "limw", cfg.LimitW, "prio", cfg.LimitPrio,
 		"until", until, "src", cfg.LimitSource)
 	p.Expire(ctx, hotKey(device), hotTTL)
 	if _, err := p.Exec(ctx); err != nil {
@@ -102,12 +104,12 @@ func (e *engine) hotPut(ctx context.Context, c *redis.Client, device string, cfg
 // from EVALSHA to EVAL (found 10.11.2026: NOSCRIPT, no limit written, the
 // sends went out with the old one). If the write fails anyway, the records
 // are dropped, so the sends read the limit from Postgres: slower, never wrong.
-func (e *engine) hotLimits(ctx context.Context, c *redis.Client, devices []string, cmds []int64, limitA float64, prio int, until time.Time) {
+func (e *engine) hotLimits(ctx context.Context, c *redis.Client, devices []string, cmds []int64, limitA, limitW float64, prio int, until time.Time) {
 	err := hotLimit.Load(ctx, c).Err()
 	if err == nil {
 		p := c.Pipeline()
 		for i, d := range devices {
-			p.EvalSha(ctx, hotLimit.Hash(), []string{hotKey(d)}, cmds[i], limitA, prio, until.UnixMilli(), "activation")
+			p.EvalSha(ctx, hotLimit.Hash(), []string{hotKey(d)}, cmds[i], limitA, prio, until.UnixMilli(), "activation", limitW)
 		}
 		if _, err = p.Exec(ctx); err == redis.Nil {
 			err = nil
@@ -137,11 +139,11 @@ func (e *engine) hotDrop(ctx context.Context, c *redis.Client, devices ...string
 }
 
 // hotOpen: KEYS st:<dev>, o:<dev>; the station record and the open session in
-// one call: {cfg, cmd, lim, prio, until, src, sid, conn, st, v, ended}
+// one call: {cfg, cmd, lim, prio, until, src, sid, conn, st, v, ended, limw}
 // (missing parts empty).
 var hotOpen = redis.NewScript(`
-local h = redis.call('HMGET', KEYS[1], 'cfg', 'cmd', 'lim', 'prio', 'until', 'src')
-local out = {h[1] or '', h[2] or '0', h[3] or '0', h[4] or '0', h[5] or '0', h[6] or ''}
+local h = redis.call('HMGET', KEYS[1], 'cfg', 'cmd', 'lim', 'prio', 'until', 'src', 'limw')
+local out = {h[1] or '', h[2] or '0', h[3] or '0', h[4] or '0', h[5] or '0', h[6] or '', '', '', '', '0', '0', h[7] or '0'}
 local sid = redis.call('HGET', KEYS[2], 'sid')
 if sid then
   local s = redis.call('HMGET', 's:' .. sid, 'conn', 'st', 'v', 'ended')
@@ -167,17 +169,20 @@ func (e *engine) configAndOpen(ctx context.Context, device, why string) (secc.Co
 	if json.Unmarshal([]byte(r[0]), &cfg) != nil {
 		return e.stationConfig(ctx, device), nil, false
 	}
-	cfg.LimitA, cfg.CommandID = 0, 0
+	cfg.LimitA, cfg.LimitW, cfg.CommandID = 0, 0, 0
 	until, _ := strconv.ParseInt(r[4], 10, 64)
 	if cmd, _ := strconv.ParseInt(r[1], 10, 64); cmd != 0 && until > time.Now().UnixMilli() {
 		cfg.CommandID = cmd
 		cfg.LimitA, _ = strconv.ParseFloat(r[2], 64)
+		if len(r) >= 12 {
+			cfg.LimitW, _ = strconv.ParseFloat(r[11], 64)
+		}
 		cfg.LimitPrio, _ = strconv.Atoi(r[3])
 		cfg.LimitSource = r[5]
 		cfg.LimitUntil = time.UnixMilli(until)
 		e.watchExpiry(device, cfg.LimitUntil)
 	}
-	if len(r) < 11 {
+	if r[6] == "" {
 		return cfg, nil, false // no open session in Valkey: the usual read decides
 	}
 	if r[10] == "1" {

@@ -89,7 +89,8 @@ int ev_encode_req(const ev_req* in, uint8_t* out, size_t cap, size_t* out_len) {
     case EV_CHARGE_PARAMETER_DISCOVERY: {
         b->ChargeParameterDiscoveryReq_isUsed = 1;
         struct iso2_ChargeParameterDiscoveryReqType* r = &b->ChargeParameterDiscoveryReq;
-        r->RequestedEnergyTransferMode = iso2_EnergyTransferModeType_AC_three_phase_core;
+        r->RequestedEnergyTransferMode = in->single_phase ? iso2_EnergyTransferModeType_AC_single_phase_core
+                                                          : iso2_EnergyTransferModeType_AC_three_phase_core;
         r->AC_EVChargeParameter_isUsed = 1;
         struct iso2_AC_EVChargeParameterType* a = &r->AC_EVChargeParameter;
         if (in->departure_time) {
@@ -146,6 +147,12 @@ int ev_decode_res(const uint8_t* data, size_t len, ev_res* out) {
     } else if (b->ServiceDiscoveryRes_isUsed) {
         out->kind = EV_SERVICE_DISCOVERY;
         out->response_code = b->ServiceDiscoveryRes.ResponseCode;
+        const struct iso2_SupportedEnergyTransferModeType* em = &b->ServiceDiscoveryRes.ChargeService.SupportedEnergyTransferMode;
+        for (int i = 0; i < em->EnergyTransferMode.arrayLen; i++) {
+            if (em->EnergyTransferMode.array[i] == iso2_EnergyTransferModeType_AC_three_phase_core) {
+                out->three_phase_offered = 1;
+            }
+        }
     } else if (b->PaymentServiceSelectionRes_isUsed) {
         out->kind = EV_PAYMENT_SERVICE_SELECTION;
         out->response_code = b->PaymentServiceSelectionRes.ResponseCode;

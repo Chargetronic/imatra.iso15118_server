@@ -22,6 +22,7 @@ from .activations import router as activations_router
 from . import auth
 from .events_routes import router as events_router, tables_lag_ms, LAG_DEGRADED_MS
 from .device_config import router as config_router
+from .profiles import router as profiles_router
 
 log = logging.getLogger("api")
 MQTT_HOST = os.environ.get("MQTT_HOST", "mqtt")
@@ -48,6 +49,7 @@ app.include_router(v1_read_router)
 app.include_router(activations_router)
 app.include_router(events_router)
 app.include_router(config_router)
+app.include_router(profiles_router)
 
 
 def _check_db() -> str:

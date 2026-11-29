@@ -226,7 +226,7 @@ func TestHotLimitPriority(t *testing.T) {
 	k := hotKey("t-test-hot")
 	defer v.c.Del(ctx, k)
 	run := func(cmd int64, lim float64, prio int, until time.Time) int {
-		n, err := hotLimit.Run(ctx, v.c, []string{k}, cmd, lim, prio, until.UnixMilli(), "test").Int()
+		n, err := hotLimit.Run(ctx, v.c, []string{k}, cmd, lim, prio, until.UnixMilli(), "test", lim*230).Int()
 		if err != nil {
 			t.Fatal(err)
 		}

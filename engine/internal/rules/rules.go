@@ -30,7 +30,7 @@ const (
 // the device's revision.
 type Supply struct {
 	BelowPct    float64 // open a window when the device's battery is below this
-	MinCurrentA float64 // the EV's current during the window (6 A at least, IEC 61851-1)
+	MinCurrentA float64 // the EV's current during the window (6 A at least: the PWM minimum; a digital session raises it to the EV's minimum)
 	Minutes     int     // length of a window
 }
 
@@ -44,12 +44,19 @@ type Set struct {
 	Phases             *int     // 1 or 3
 	Meter              string   // "clamp" (default) or "certified"
 	Supply             *Supply
-	Invalid            []string // keys of a known rule with a value it cannot use
+	// PhasesAuto: one phase offered at the start of a session when the power
+	// allowed is below the three-phase minimum of the EV and no charging
+	// profile asks for a number of phases (default off).
+	PhasesAuto bool
+	// NotifyMaxDelayS: NotificationMaxDelay of notifications to the EV
+	// (StopCharging, ReNegotiation); default 60 s.
+	NotifyMaxDelayS int
+	Invalid         []string // keys of a known rule with a value it cannot use
 }
 
 // Parse reads a rules object; nil or invalid JSON gives the defaults.
 func Parse(b []byte) Set {
-	s := Set{Topology: Inline, Meter: "clamp", raw: map[string]json.RawMessage{}}
+	s := Set{Topology: Inline, Meter: "clamp", NotifyMaxDelayS: DefaultNotifyMaxDelayS, raw: map[string]json.RawMessage{}}
 	if len(b) == 0 || json.Unmarshal(b, &s.raw) != nil {
 		s.raw = map[string]json.RawMessage{}
 		return s
@@ -112,9 +119,21 @@ func Parse(b []byte) Set {
 			s.Supply = &sp
 		}
 	}
+	if v, ok := s.raw["phases_auto"]; ok {
+		if json.Unmarshal(v, &s.PhasesAuto) != nil {
+			bad("phases_auto")
+		}
+	}
+	if f := num("notify_max_delay_s", 0, 300); f != nil {
+		s.NotifyMaxDelayS = int(*f)
+	}
 	sort.Strings(s.Invalid)
 	return s
 }
+
+// DefaultNotifyMaxDelayS: NotificationMaxDelay without the rule (the delay
+// ISO 15118-20 fixes for its Pause, V2G20-1850).
+const DefaultNotifyMaxDelayS = 60
 
 // Keys: every key given, known or not (shown to the operator as given).
 func (s Set) Keys() []string {
@@ -130,7 +149,7 @@ func (s Set) Keys() []string {
 // kept; the engine treats both topologies alike until a station with the
 // module built in needs its own handling.
 var Known = map[string]bool{"topology": true, "rated_current_a": true, "install_max_current_a": true,
-	"phases": true, "meter": true, "supply": true}
+	"phases": true, "meter": true, "supply": true, "phases_auto": true, "notify_max_delay_s": true}
 
 // MaxCurrent: the station limit lowered by the device's rating and the
 // installation's limit.

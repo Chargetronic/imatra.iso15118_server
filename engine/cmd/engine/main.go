@@ -32,6 +32,7 @@ import (
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 	"github.com/lib/pq"
 
+	"github.com/chargetronic/imatra.iso15118_server/engine/internal/control"
 	"github.com/chargetronic/imatra.iso15118_server/engine/internal/events"
 	"github.com/chargetronic/imatra.iso15118_server/engine/internal/exi"
 	"github.com/chargetronic/imatra.iso15118_server/engine/internal/secc"
@@ -66,6 +67,7 @@ type engine struct {
 
 	mu     sync.Mutex
 	expiry map[string]*time.Timer // per device: re-check when its limit expires
+	nextAt map[string]time.Time   // per device: when the limit in force changes next (limit end, profile period)
 	final  finalReads
 	supply supplyState
 
@@ -150,6 +152,7 @@ func main() {
 		},
 		renew:   time.Duration(envF("DEVICE_TTL_RENEW_S", 300) * float64(time.Second)),
 		expiry:  map[string]*time.Timer{},
+		nextAt:  map[string]time.Time{},
 		final:   newFinalReads(),
 		supply:  supplyState{last: map[string]time.Time{}},
 		c:       newCaches(),
@@ -514,12 +517,20 @@ func (e *engine) onCP(_ mqtt.Client, m mqtt.Message) {
 	e.emit(ctx, events.Event{Type: events.CPChanged, Device: device, SessionID: sid, Time: at, Plug: st.Plug,
 		Data: cpData(st)})
 	e.watchStop(device, st)
+	if st.Mode == "basic" && st.Out == "X1" {
+		// a pause in basic mode reached the CP (PWM off towards the EV)
+		if cfg := e.stationConfig(ctx, device); cfg.CommandID != 0 {
+			if _, pause, _ := cfg.BasicCurrent(); pause {
+				e.confirm(ctx, device, sid, cfg.CommandID, "cp_report", "applied", at, st.Plug)
+			}
+		}
+	}
 	if st.Mode == "basic" && st.Out == "mask" && st.LimitA != nil {
 		// The basic limit reached the CP: this confirms the operator command as
 		// well (a device without cmd/ack; with it, whichever comes first
 		// counts and the other changes nothing). Only if the CP holds this
 		// command's current, not the one before it.
-		if cfg := e.stationConfig(ctx, device); cfg.CommandID != 0 && math.Abs(*st.LimitA-cfg.EffectiveCurrentA()) < 0.05 {
+		if cfg := e.stationConfig(ctx, device); cfg.CommandID != 0 && math.Abs(*st.LimitA-basicLimit(cfg)) < 0.05 {
 			e.confirm(ctx, device, sid, cfg.CommandID, "cp_report", "applied", at, st.Plug)
 		}
 	}
@@ -536,6 +547,9 @@ func (e *engine) onCP(_ mqtt.Client, m mqtt.Message) {
 	}
 	if st.Event == "unplugged" {
 		e.plugForget(ctx, device)
+	}
+	if st.Event == "plugged" || st.Event == "unplugged" {
+		e.plugChanged(ctx, device, st.Event == "plugged", at)
 	}
 	if st.Event == "plugged" || st.Event == "unplugged" {
 		ed := map[string]any{"ev": st.EV}
@@ -581,6 +595,31 @@ func (e *engine) onCP(_ mqtt.Client, m mqtt.Message) {
 			e.emit(ctx, events.Event{Type: events.SessionEnded, Device: device, Time: at, Plug: st.Plug, Data: d})
 		}
 		e.log.Info("EV "+st.Event, "device", device, "energy_wh", ed["energy_wh"])
+	}
+}
+
+// plugChanged: the plug-in start for Relative charging profiles and
+// TxProfiles (ADR-006). A TxProfile ends with its plug-in (OCPP: with the
+// transaction). The limit in force is computed again.
+func (e *engine) plugChanged(ctx context.Context, device string, plugged bool, at time.Time) {
+	var t *time.Time
+	if plugged {
+		t = &at
+	}
+	if err := e.db.SetPlugIn(ctx, device, t); err != nil {
+		e.log.Warn("plug-in time", "device", device, "err", err)
+	}
+	if !plugged {
+		if n, err := e.db.ClearTxProfiles(ctx, device); err != nil {
+			e.log.Warn("clear TxProfiles", "device", device, "err", err)
+		} else if n > 0 {
+			e.addEvent(ctx, device, "", secc.Event{Type: "profiles.cleared", Data: map[string]any{"purpose": "TxProfile", "n": n}})
+		}
+	}
+	if e.coord.owns(device) {
+		go e.w.do(device, func() { e.refresh(device, "plug-in changed") })
+	} else {
+		e.dropStation(device)
 	}
 }
 
@@ -651,17 +690,72 @@ func (e *engine) stationConfig(ctx context.Context, device string) secc.Config {
 // change of a limit or a configuration goes through refresh() (NOTIFY limits /
 // config, limit expiry), so a cached value is never older than the last change.
 func (e *engine) stationDefaults(ctx context.Context, cfg secc.Config, device string) secc.Config {
-	cfg = applyRules(cfg, e.deviceRules(ctx, device)) // business rules: rating, installation, phases
+	cfg = applyRules(cfg, e.deviceRules(ctx, device)) // business rules: rating, installation, phases, phases_auto, notify delay
 	if cfg.EVSEID == e.def.EVSEID && os.Getenv("EVSE_ID") == "" {
 		cfg.EVSEID = "FI*CTR*E" + strings.ToUpper(strings.ReplaceAll(device, "-", ""))
 	}
+	next := e.applyProfiles(ctx, &cfg, device) // charging profiles in force (ADR-006)
 	if l, err := e.db.ActiveLimit(ctx, device); err != nil {
 		e.log.Warn("active limit", "device", device, "err", err)
 	} else if l != nil {
-		cfg.LimitA, cfg.CommandID, cfg.LimitSource, cfg.LimitUntil, cfg.LimitPrio = l.LimitA, l.CommandID, l.Source, l.ExpiresAt, l.Priority
-		e.watchExpiry(device, l.ExpiresAt)
+		cfg.LimitA, cfg.LimitW, cfg.CommandID, cfg.LimitSource, cfg.LimitUntil, cfg.LimitPrio = l.LimitA, l.LimitW, l.CommandID, l.Source, l.ExpiresAt, l.Priority
+		if next.IsZero() || l.ExpiresAt.Before(next) {
+			next = l.ExpiresAt
+		}
+	}
+	if !next.IsZero() {
+		e.watchExpiry(device, next) // the next change of the limit in force
 	}
 	return cfg
+}
+
+// applyProfiles: the charging profiles of the device in force now into cfg
+// (Cap*, Prof*), the composite schedule of the next 24 h for the API; the
+// time of the next change, zero if none.
+func (e *engine) applyProfiles(ctx context.Context, cfg *secc.Config, device string) time.Time {
+	ps, err := e.db.ChargingProfiles(ctx, device)
+	if err != nil {
+		e.log.Warn("charging profiles", "device", device, "err", err)
+		return time.Time{}
+	}
+	if len(ps) == 0 {
+		return time.Time{}
+	}
+	plugIn, err := e.db.PlugIn(ctx, device)
+	if err != nil {
+		e.log.Warn("plug-in time", "device", device, "err", err)
+	}
+	now := time.Now()
+	setProfiles(cfg, ps, now, plugIn)
+	if err := e.db.SaveComposite(ctx, device, now, control.Composite(ps, now, 24*time.Hour, plugIn)); err != nil {
+		e.log.Warn("composite schedule", "device", device, "err", err)
+	}
+	return control.Next(ps, now, plugIn)
+}
+
+// setProfiles: what the profiles say at now, split into the station cap and
+// the Tx / TxDefault part (a direct limit replaces the latter).
+func setProfiles(cfg *secc.Config, ps []control.Profile, now time.Time, plugIn *time.Time) {
+	var caps, rest []control.Profile
+	for _, p := range ps {
+		if p.Purpose == control.PurposeStationMax {
+			caps = append(caps, p)
+		} else {
+			rest = append(rest, p)
+		}
+	}
+	c := control.At(caps, now, plugIn)
+	cfg.CapA, cfg.CapW = c.A, c.W
+	if c.Pause && c.A == nil && c.W == nil {
+		z := 0.0
+		cfg.CapA = &z
+	}
+	t := control.At(rest, now, plugIn)
+	cfg.ProfA, cfg.ProfW, cfg.ProfPause, cfg.ProfID = t.A, t.W, t.Pause, t.ProfileID
+	cfg.ProfPhases = 0
+	if t.Phases != nil {
+		cfg.ProfPhases = *t.Phases
+	}
 }
 
 // listenLimits: the API notifies "limits" with the device id on every new or
@@ -729,6 +823,7 @@ func (e *engine) watchExpiry(device string, at time.Time) {
 	if t := e.expiry[device]; t != nil {
 		t.Stop()
 	}
+	e.nextAt[device] = at
 	e.expiry[device] = time.AfterFunc(time.Until(at)+100*time.Millisecond, func() {
 		if e.coord.owns(device) {
 			e.w.do(device, func() { e.refresh(device, "limit expired") })
@@ -736,6 +831,23 @@ func (e *engine) watchExpiry(device string, at time.Time) {
 			e.dropStation(device)
 		}
 	})
+}
+
+// nextChange: when the limit in force on the device changes next; zero:
+// not known (no profile, no limit).
+func (e *engine) nextChange(device string) time.Time {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if t := e.nextAt[device]; t.After(time.Now()) {
+		return t
+	}
+	return time.Time{}
+}
+
+// basicLimit: the current basic mode holds for cfg (0: a pause).
+func basicLimit(cfg secc.Config) float64 {
+	l, _, _ := cfg.BasicCurrent()
+	return l
 }
 
 func (e *engine) refreshAll() {
@@ -824,6 +936,12 @@ func (e *engine) refresh(device, why string) {
 	e.client.Publish(tunnel.PushTopic(device), 1, false, b)
 	tm.mark("publish")
 	data := map[string]any{"reason": why, "evse_max_current_a": cfg.EffectiveCurrentA(), "pair_ver": cl.Ver}
+	if o.State.CLMaxCurrent != nil { // what this session's EV is given (its phases, its minimum)
+		data["evse_max_current_a"] = o.State.CLMaxCurrent.Float()
+		if o.State.CLRaised {
+			data["raised_to_ev_min"] = true // the limit was below the EV's minimum
+		}
+	}
 	kind := "command.applied"
 	if why == stationChanged {
 		kind = "config.applied" // station settings from the UI, not an operator command
@@ -833,7 +951,7 @@ func (e *engine) refresh(device, why string) {
 		e.markSent(cfg.CommandID) // sent; the device confirms with cmd/ack
 	}
 	e.addEvent(ctx, device, o.ID, secc.Event{Type: kind, Data: data})
-	e.log.Info("new loop answer pushed", "device", device, "why", why, "evse_max_current_a", cfg.EffectiveCurrentA())
+	e.log.Info("new loop answer pushed", "device", device, "why", why, "evse_max_current_a", data["evse_max_current_a"])
 }
 
 // tag: the pair carries the id of the operator command whose limit it holds,
@@ -932,9 +1050,23 @@ func (e *engine) writeAcks(acks []store.Ack) {
 // limitEvent: the current that holds for the device now and why. Emitted by
 // the owner of the device only (refresh), so once per change.
 func (e *engine) limitEvent(device string, cfg secc.Config, why string) events.Event {
-	d := map[string]any{"limit_a": cfg.EffectiveCurrentA(), "source": "station", "reason": why}
+	d := map[string]any{"limit_a": cfg.EffectiveCurrentA(), "source": "station", "reason": why,
+		"offer_phases": cfg.OfferPhases()}
+	l := cfg.Limit()
+	if l.Pause {
+		d["pause"] = true
+	}
+	if l.W != nil {
+		d["limit_w"] = *l.W
+	}
+	if cfg.ProfID != 0 && cfg.CommandID == 0 {
+		d["source"], d["profile_id"] = "profile", cfg.ProfID
+	}
 	if cfg.CommandID != 0 {
 		d["source"], d["command_id"], d["requested_a"] = cfg.LimitSource, cfg.CommandID, cfg.LimitA
+		if cfg.LimitW > 0 {
+			d["requested_w"] = cfg.LimitW
+		}
 		d["until"] = cfg.LimitUntil.UTC().Format(time.RFC3339)
 	}
 	return events.Event{Type: events.LimitChanged, Device: device, SessionID: sessionLater,
@@ -950,13 +1082,24 @@ func (e *engine) publishPower(ctx context.Context, device string) {
 
 func (e *engine) sendPower(device string, cfg secc.Config) {
 	p := tunnel.PowerSet{V: tunnel.Version, Ver: nowUS(), TTLS: e.dev.TTLS, TSrv: nowUS()}
-	if cfg.CommandID != 0 {
-		p.CommandID, p.LimitA = cfg.CommandID, cfg.EffectiveCurrentA()
-		p.DurationS = int(time.Until(cfg.LimitUntil).Seconds()) + 1
+	if limit, pause, has := cfg.BasicCurrent(); has {
+		// basic mode: the limit raised to the PWM minimum (6 A); 0 a pause:
+		// PWM off, X1 (constant +12 V)
+		p.CommandID, p.LimitA, p.Pause = cfg.CommandID, limit, pause
+		until := cfg.LimitUntil
+		if cfg.CommandID == 0 { // from a profile: until the next change (or the TTL)
+			until = e.nextChange(device)
+		}
+		if !until.IsZero() {
+			p.DurationS = int(time.Until(until).Seconds()) + 1
+		}
+		if p.DurationS <= 0 {
+			p.DurationS = 24 * 3600
+		}
 	}
 	b, _ := json.Marshal(p)
 	e.client.Publish(tunnel.PowerSetTopic(device), 1, false, b)
-	e.log.Info("power/set", "device", device, "limit_a", p.LimitA, "duration_s", p.DurationS)
+	e.log.Info("power/set", "device", device, "limit_a", p.LimitA, "pause", p.Pause, "duration_s", p.DurationS)
 }
 
 // pair returns the Charging Loop pair of the session when it differs from

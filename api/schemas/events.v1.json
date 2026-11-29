@@ -433,10 +433,12 @@
       "type": "object",
       "properties": {
        "limit_a": {
-        "type": "number"
+        "type": "number",
+        "description": "the current the station allows now, A per phase (0 in a pause); a session's EV gets it converted with its phases and raised to its minimum (command.applied in the twin)"
        },
        "source": {
-        "type": "string"
+        "type": "string",
+        "description": "station | profile | the command's source (the operator key's name, activation)"
        },
        "reason": {
         "type": "string"
@@ -456,6 +458,30 @@
        },
        "stage": {
         "type": "integer"
+       },
+       "limit_w": {
+        "type": "number",
+        "description": "the limit in force in watts, if it is given in watts (ADR-006)"
+       },
+       "requested_w": {
+        "type": "number",
+        "description": "the command's limit in watts"
+       },
+       "pause": {
+        "type": "boolean",
+        "description": "the limit is 0: charging paused (digital: EVSEMaxCurrent 0; basic: PWM off, X1)"
+       },
+       "offer_phases": {
+        "type": "integer",
+        "enum": [
+         1,
+         3
+        ],
+        "description": "phases a session starting now is offered (profile number_phases, rule phases_auto)"
+       },
+       "profile_id": {
+        "type": "integer",
+        "description": "source profile: the charging profile in force"
        }
       },
       "required": [

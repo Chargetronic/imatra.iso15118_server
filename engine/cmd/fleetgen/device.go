@@ -49,6 +49,8 @@ type device struct {
 	pairReq   []byte // Charging Loop cache: request bytes -> response
 	pairRes   []byte
 	limitA    float64 // current limit seen by the EV (cache answer or power/set)
+	phases    int     // phases of the session (1 when the station offered one)
+	paused    bool    // basic mode: PWM off (X1), the EV draws nothing
 	inSession bool
 	sessionID []byte // V2G SessionID from SessionSetupRes
 	tuple     uint8  // SAScheduleTupleID from ChargeParameterDiscoveryRes
@@ -242,26 +244,40 @@ func (d *device) onMessage(_ mqtt.Client, msg mqtt.Message) {
 		pwmSide := d.profile == ProfilePWM && d.inSession
 		d.mu.Unlock()
 		switch {
-		case p.LimitA <= 0:
+		case p.LimitA <= 0 && !p.Pause:
 			d.ack("power", p.Ver, p.CommandID, "", "cleared")
 		case pwmSide:
 			d.ack("power", p.Ver, p.CommandID, "", "applied")
 		default: // ISO: held by the device, the pair carries the limit
 			d.ack("power", p.Ver, p.CommandID, "", "held")
 		}
-		if d.profile == ProfilePWM && p.CommandID != 0 && p.LimitA > 0 {
+		if d.profile == ProfilePWM && (p.LimitA > 0 || p.Pause) {
 			d.mu.Lock()
-			d.limitA = p.LimitA
+			d.limitA, d.paused = p.LimitA, p.Pause
+			if p.Pause {
+				d.limitA = 0
+			}
 			in := d.inSession
 			d.mu.Unlock()
-			if in {
+			if in && p.Pause {
+				// PWM off towards the EV (X1, constant +12 V): the EV stops, stays plugged in (B)
+				la := 0.0
+				d.publish("cp", tunnel.CPState{Mode: "basic", Out: "X1", Duty: 0, LimitA: &la, EV: "B",
+					Station: map[string]any{"duty": 53.3}, T: now.UnixMicro()}, 1, true)
+			} else if in {
 				// the mask reached the CP: the engine confirms the command from this report
 				duty := p.LimitA / 0.6
 				la := p.LimitA
 				d.publish("cp", tunnel.CPState{Mode: "basic", Out: "mask", Duty: duty, LimitA: &la, EV: "C",
 					Station: map[string]any{"duty": 53.3}, T: now.UnixMicro()}, 1, true)
 			}
-			d.delivered(now)
+			if p.CommandID != 0 {
+				d.delivered(now)
+			}
+		} else if d.profile == ProfilePWM && p.LimitA <= 0 {
+			d.mu.Lock()
+			d.limitA, d.paused = d.o.evMaxA, false // cleared: the station's PWM
+			d.mu.Unlock()
 		}
 	case hasSuffix(t, "/ctrl"):
 		d.m.inc("rx.ctrl")
@@ -448,9 +464,16 @@ func (d *device) isoSetup(ctx context.Context) bool {
 	}
 	d.sessionID = r.SessionID
 	sid := r.SessionID
-	if _, _, err := d.step(ctx, sid, &evexi.Req{Kind: evexi.ServiceDiscovery}); err != nil {
+	sd, _, err := d.step(ctx, sid, &evexi.Req{Kind: evexi.ServiceDiscovery})
+	if err != nil {
 		return false
 	}
+	// a real EV picks one of the modes offered (V2G2-476): one phase when
+	// the station offers no three-phase mode (ADR-006)
+	single := !sd.ThreePhase
+	d.mu.Lock()
+	d.phases = map[bool]int{true: 1, false: 3}[single]
+	d.mu.Unlock()
 	if _, _, err := d.step(ctx, sid, &evexi.Req{Kind: evexi.PaymentServiceSelection}); err != nil {
 		return false
 	}
@@ -468,7 +491,7 @@ func (d *device) isoSetup(ctx context.Context) bool {
 	for i := 0; i < 30; i++ {
 		r, _, err := d.step(ctx, sid, &evexi.Req{Kind: evexi.ChargeParameterDiscovery,
 			DepartureS: uint32(6*3600 + rand.Intn(6*3600)), EAmountWh: int32(5000 + rand.Intn(40000)),
-			MaxCurrentA: int32(d.o.evMaxA)})
+			MaxCurrentA: int32(d.o.evMaxA), SinglePhase: single})
 		if err != nil {
 			return false
 		}
@@ -534,12 +557,12 @@ func (d *device) charge(ctx context.Context, dur time.Duration, iso bool) {
 			changed := !lastTele.IsZero() && math.Abs(limit-sentA) >= 1
 			if cfg.TelemetryS > 0 && (changed || now.Sub(lastTele) >= time.Duration(cfg.TelemetryS)*time.Second) {
 				if !lastTele.IsZero() {
-					eWh += sentA * 3 * 230 * now.Sub(lastTele).Hours()
+					eWh += sentA * float64(d.sessionPhases()) * 230 * now.Sub(lastTele).Hours()
 				}
 				lastTele, sentA = now, limit
 				d.teleSeq++
 				tele := map[string]any{"v": 1, "seq": d.teleSeq, "t": now.UnixMicro(),
-					"i_a": []float64{limit, limit, limit}, "p_total_w": limit * 3 * 230, "e_wh": eWh,
+					"i_a": phaseCurrents(limit, d.sessionPhases()), "p_total_w": limit * float64(d.sessionPhases()) * 230, "e_wh": eWh,
 					"ev": "C", "limit_a": limit}
 				if !d.o.legacy {
 					tele["boot"] = d.boot
@@ -573,3 +596,21 @@ func (d *device) heartbeat(ctx context.Context) {
 }
 
 func hasSuffix(s, suf string) bool { return len(s) >= len(suf) && s[len(s)-len(suf):] == suf }
+
+// sessionPhases: the phases the simulated EV charges on.
+func (d *device) sessionPhases() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.phases == 1 {
+		return 1
+	}
+	return 3
+}
+
+// phaseCurrents: one phase on L1 only.
+func phaseCurrents(a float64, phases int) []float64 {
+	if phases == 1 {
+		return []float64{a, 0, 0}
+	}
+	return []float64{a, a, a}
+}

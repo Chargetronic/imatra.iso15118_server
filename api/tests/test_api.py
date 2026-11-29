@@ -132,7 +132,9 @@ def test_limit_accepted_stored_and_audited(client, keys):
 def test_limit_refusals_audited(client, keys):
     key = keys["t-control"]
     assert client.post(f"/v1/devices/{DEV}/limit", headers=h(key),
-                       json={"limit_a": 3, "duration_s": 60}).status_code == 422   # below 6 A
+                       json={"limit_a": -1, "duration_s": 60}).status_code == 422
+    assert client.post(f"/v1/devices/{DEV}/limit", headers=h(key),
+                       json={"limit_a": 10, "limit_w": 2000, "duration_s": 60}).status_code == 422  # one of
     assert client.post(f"/v1/devices/{DEV}/limit", headers=h(key),
                        json={"limit_a": 10, "duration_s": 0}).status_code == 422
     assert client.post("/v1/devices/no-such-device/limit", headers=h(key),
@@ -160,6 +162,75 @@ def test_block_and_unblock_audited(client, keys):
     assert client.delete(f"/v1/devices/{DEV}/block", headers=h(key)).status_code == 200
     assert client.get(f"/v1/devices/{DEV}", headers=h(key)).json()["blocked"] is None
     assert (names_of(key), 200) in audit_rows("device.block", DEV)
+
+
+def test_limit_below_6a_pause_and_watts(client, keys):
+    """ADR-006: no 6 A floor (raised to the EV minimum by the engine), 0 = pause, a limit in watts."""
+    key = keys["t-control"]
+    r = client.post(f"/v1/devices/{DEV}/limit", headers=h(key), json={"limit_a": 3, "duration_s": 60})
+    assert r.status_code == 202, r.text
+    r = client.post(f"/v1/devices/{DEV}/limit", headers=h(key), json={"limit_a": 0, "duration_s": 60})
+    assert r.status_code == 202 and r.json()["pause"] is True
+    assert client.get(f"/v1/devices/{DEV}", headers=h(key)).json()["limit"]["pause"] is True
+    r = client.post(f"/v1/devices/{DEV}/limit", headers=h(key), json={"limit_w": 2300, "duration_s": 60})
+    assert r.status_code == 202 and r.json()["limit_w"] == 2300
+    lim = client.get(f"/v1/devices/{DEV}", headers=h(key)).json()["limit"]
+    assert lim["limit_w"] == 2300 and lim["pause"] is False
+    assert client.delete(f"/v1/devices/{DEV}/limit", headers=h(key)).status_code == 202
+
+
+# --- charging profiles (ADR-006, OCPP) ---
+
+PROFILE = {"id": 7, "stack_level": 0, "charging_profile_purpose": "TxDefaultProfile",
+           "charging_profile_kind": "Recurring", "recurrency_kind": "Daily",
+           "charging_schedule": {"start_schedule": "2026-12-01T22:00:00Z", "duration": 28800,
+                                 "charging_rate_unit": "W",
+                                 "charging_schedule_period": [{"start_period": 0, "limit": 11000},
+                                                              {"start_period": 14400, "limit": 3700,
+                                                               "number_phases": 1}]}}
+
+
+def test_profiles_set_replace_get_clear(client, keys):
+    key, rd = keys["t-control"], keys["t-read"]
+    assert client.put(f"/v1/devices/{DEV}/charging-profiles", headers=h(rd), json=PROFILE).status_code == 403
+    r = client.put(f"/v1/devices/{DEV}/charging-profiles", headers=h(key), json=PROFILE)
+    assert r.status_code == 200, r.text
+    # same purpose and stack level, another id: replaces (OCPP)
+    r = client.put(f"/v1/devices/{DEV}/charging-profiles", headers=h(key), json={**PROFILE, "id": 8})
+    assert r.status_code == 200 and r.json()["replaced"] == [7]
+    cap = {"id": 1, "stack_level": 0, "charging_profile_purpose": "ChargingStationMaxProfile",
+           "charging_profile_kind": "Absolute",
+           "charging_schedule": {"start_schedule": "2026-12-01T00:00:00Z", "charging_rate_unit": "A",
+                                 "charging_schedule_period": [{"start_period": 0, "limit": 16}]}}
+    assert client.put(f"/v1/devices/{DEV}/charging-profiles", headers=h(key), json=cap).status_code == 200
+    got = client.get(f"/v1/devices/{DEV}/charging-profiles", headers=h(rd)).json()["profiles"]
+    assert sorted(p["id"] for p in got) == [1, 8]
+    assert (names_of(key), 200) in audit_rows("profile.set", DEV)
+    r = client.delete(f"/v1/devices/{DEV}/charging-profiles?purpose=ChargingStationMaxProfile", headers=h(key))
+    assert r.status_code == 200 and r.json()["cleared"] == 1
+    assert client.delete(f"/v1/devices/{DEV}/charging-profiles", headers=h(key)).json()["cleared"] == 1
+    assert client.get(f"/v1/devices/{DEV}/composite-schedule", headers=h(rd)).json()["entries"] == []
+
+
+def test_profile_refusals(client, keys):
+    key = keys["t-control"]
+    bad = [
+        {**PROFILE, "charging_profile_purpose": "Other"},
+        {**PROFILE, "recurrency_kind": None},
+        {**PROFILE, "charging_schedule": {**PROFILE["charging_schedule"], "charging_rate_unit": "kW"}},
+        {**PROFILE, "charging_schedule": {**PROFILE["charging_schedule"],
+                                          "charging_schedule_period": [{"start_period": 10, "limit": 1}]}},
+        {**PROFILE, "charging_schedule": {**PROFILE["charging_schedule"],
+                                          "charging_schedule_period": [{"start_period": 0, "limit": 1,
+                                                                        "number_phases": 2}]}},
+    ]
+    for b in bad:
+        assert client.put(f"/v1/devices/{DEV}/charging-profiles", headers=h(key), json=b).status_code == 422, b
+    # a TxProfile needs an EV plugged in
+    tx = {**PROFILE, "id": 9, "charging_profile_purpose": "TxProfile", "charging_profile_kind": "Relative",
+          "recurrency_kind": None, "charging_schedule": {"charging_rate_unit": "A",
+                                                         "charging_schedule_period": [{"start_period": 0, "limit": 8}]}}
+    assert client.put(f"/v1/devices/{DEV}/charging-profiles", headers=h(key), json=tx).status_code == 409
 
 
 # --- activations ---
