@@ -24,6 +24,8 @@ RUN go mod download \
     && go build -trimpath -ldflags="-s -w" -o /out/projector ./cmd/projector
 
 FROM debian:bookworm-slim
+# the base image's fixed vulnerabilities (Security / images), as api/Dockerfile
+RUN apt-get update && apt-get upgrade -y --no-install-recommends && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/engine /out/relay /out/projector /usr/local/bin/
 USER nobody
 ENTRYPOINT ["/usr/local/bin/engine"]
