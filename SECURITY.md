@@ -7,6 +7,7 @@ every release ([RELEASE.md](RELEASE.md)).
 
 | Version | Supported |
 |---|---|
+| 0.2.0-preview.1 | yes (pre-release) |
 | 0.1.x | yes |
 
 ## Reporting a vulnerability
