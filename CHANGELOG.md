@@ -16,7 +16,11 @@ Changes to a contract (device protocol, registry and rules, database schema,
   Scheduled and the Dynamic control mode (the operator's limit is the target
   power in Dynamic, a schedule renegotiation on the side stream 0x8101 in
   Scheduled), MeterInfo when the EV asks for it, time stamps in microseconds
-  of SECC time, the EV's energy requests and SoC in `ev.parameters`. Checked
+  of SECC time, the EV's energy requests and SoC in `ev.parameters`; in
+  Scheduled the schedule carries a single-level PriceLevelSchedule
+  (V2G20-2176). A full session with Josev 0.31.2 (Dynamic and Scheduled,
+  TCP and TLS 1.3 with the vehicle certificate, loop answers from the cache)
+  passes. Checked
   against the text of ISO 15118-20:2022 (ADR-004); Amendment 1 not yet. Offered in the handshake before
   ISO 15118-2 only when `ISO20_ENABLED=true` and the device's connection to
   the EV runs TLS 1.3. Off by default. **contract** (setting)

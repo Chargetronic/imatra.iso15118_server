@@ -154,6 +154,8 @@ typedef struct {
     uint64_t time_anchor;
     int n_entries;
     sp20_power_entry entries[24];
+    // decode only: the ChargingSchedule carries a price schedule (V2G20-2176)
+    int has_price_schedule;
 
     // PowerDeliveryRes, AC_ChargeLoopRes: EVSEStatus (optional)
     int has_evse_status;

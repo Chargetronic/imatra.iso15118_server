@@ -177,7 +177,7 @@ func (e *ev20) setup(mode int) {
 	if r.ControlMode != mode {
 		t.Fatalf("schedule exchange in mode %d", r.ControlMode)
 	}
-	if mode == exi.ModeScheduled && (len(r.Schedule) != 1 || r.Schedule[0].Power.Float() < 11_000) {
+	if mode == exi.ModeScheduled && (len(r.Schedule) != 1 || r.Schedule[0].Power.Float() < 11_000 || !r.PriceSchedule) {
 		t.Fatalf("schedule %+v", r.Schedule)
 	}
 	if e.st.EV.EAmountWh == nil || *e.st.EV.EAmountWh != 20_000 {
@@ -348,7 +348,7 @@ func TestISO20ScheduledRenegotiation(t *testing.T) {
 	}
 	se := e.sendReneg(&exi.Request20{Kind: exi.K20ScheduleExchange, MaxSupportingPoints: ptrTo(uint16(24)), ControlMode: exi.ModeScheduled})
 	ok(t, se)
-	if se.Schedule[0].Power.Float() != 10*230*3 || se.TimeAnchor != se.TimeStamp {
+	if se.Schedule[0].Power.Float() != 10*230*3 || se.TimeAnchor != se.TimeStamp || !se.PriceSchedule {
 		t.Fatalf("new schedule %+v anchor %d", se.Schedule, se.TimeAnchor)
 	}
 	ok(t, e.sendReneg(&exi.Request20{Kind: exi.K20PowerDelivery, EVProcessing: ptrTo(0), ChargeProgress: ptrTo(exi.Progress20ScheduleRenegotiation),

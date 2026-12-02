@@ -387,6 +387,19 @@ int sp20_encode_res(const sp20_res* in, uint8_t* out, size_t cap, size_t* out_le
                     rat_c_to(&p->PowerScheduleEntries.PowerScheduleEntry.array[i].Power, in->entries[i].power);
                 }
                 p->PowerScheduleEntries.PowerScheduleEntry.arrayLen = (uint16_t)n;
+                // V2G20-2176: an AbsolutePriceSchedule or a PriceLevelSchedule is
+                // mandatory. The station has no tariff: one price level for the
+                // whole schedule, anchored with it.
+                struct iso20_PriceLevelScheduleType* pl = &t->ChargingSchedule.PriceLevelSchedule;
+                t->ChargingSchedule.PriceLevelSchedule_isUsed = 1;
+                pl->TimeAnchor = in->time_anchor;
+                pl->PriceScheduleID = 1;
+                pl->NumberOfPriceLevels = 1;
+                uint32_t total = 0;
+                for (int i = 0; i < n; i++) total += in->entries[i].duration;
+                pl->PriceLevelScheduleEntries.PriceLevelScheduleEntry.array[0].Duration = total ? total : 86400;
+                pl->PriceLevelScheduleEntries.PriceLevelScheduleEntry.array[0].PriceLevel = 0;
+                pl->PriceLevelScheduleEntries.PriceLevelScheduleEntry.arrayLen = 1;
             } else {
                 r->Dynamic_SEResControlMode_isUsed = 1;  // all of its elements are optional
             }
@@ -680,6 +693,8 @@ int sp20_decode_res(int pt, const uint8_t* data, size_t len, sp20_res* o) {
                 o->se_mode = SP20_MODE_SCHEDULED;
                 o->schedule_tuple_id = t->ScheduleTupleID;
                 o->time_anchor = t->ChargingSchedule.PowerSchedule.TimeAnchor;
+                o->has_price_schedule = t->ChargingSchedule.PriceLevelSchedule_isUsed ||
+                                        t->ChargingSchedule.AbsolutePriceSchedule_isUsed;
                 int n = t->ChargingSchedule.PowerSchedule.PowerScheduleEntries.PowerScheduleEntry.arrayLen;
                 if (n > 24) n = 24;
                 o->n_entries = n;

@@ -345,6 +345,9 @@ type Response20 struct {
 
 	// ScheduleExchangeRes: no power available (V2G20-2121)
 	GoToPause bool `json:"go_to_pause,omitempty"`
+	// PriceSchedule (decode only): the schedule carries a price schedule
+	// (V2G20-2176; the engine always sends a single-level PriceLevelSchedule).
+	PriceSchedule bool `json:"price_schedule,omitempty"`
 	// AC_ChargeLoopRes: when the EV asked for it (V2G20-1082)
 	Meter *MeterInfo20 `json:"meter_info,omitempty"`
 }
