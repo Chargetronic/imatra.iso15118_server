@@ -9,6 +9,56 @@ Changes to a contract (device protocol, registry and rules, database schema,
 
 ## [Unreleased]
 
+## [0.2.0-preview.1] - 2026-12-03
+
+Pre-release. ISO 15118-2 AC is supported as in 0.1.0. ISO 15118-20 AC is a
+**preview**: off by default (`ISO20_ENABLED`), not yet tested on hardware or
+with production vehicles. The power model (ADR-006) changes how limits work.
+
+### Breaking changes
+
+- `/v1` limits and activations: a limit below 6 A is accepted (it was 422);
+  it is raised to the EV's minimum in a digital session and to 6 A in basic
+  mode; 0 is a pause, not "no limit". Limits may be given in watts.
+- `power/set` has `pause`; a pause carries `limit_a` 6, so a device without
+  `pause` holds the PWM minimum (the feed gets `pause.unsupported`).
+- Database migrations 003–005 run at start; no downgrade.
+- Event data: `limit.changed`, `command.applied`, `session.started`
+  (`supersedes`), `v2g.started` (protocol `iso15118-20`), `ev.parameters`.
+- Device protocol: the Charging Loop pair carries `pt`, `req_bits`, `term_pt`
+  (and for ISO 15118-20 `kind`, `res_ts_bit`, `term_ts_bit`, `ts`); `Up.last_ts`.
+  Devices that compare whole requests keep working for ISO 15118-2.
+- Layer signing: `alg` `ecdsa-p521-sha512` (TLS 1.3).
+
+### Known issues
+
+- ISO 15118-20: no run on hardware or with production vehicles; no device
+  firmware with TLS 1.3 yet; the vehicle certificate chain is not checked
+  (ADR-004); Ed448 not supported (P-521 only); Amendment 1 (2026) not yet
+  checked; the power model is ported in part (a pause gives 0 W; Pause /
+  Standby and ServiceRenegotiation for the phases are next); one setting for
+  the whole deployment.
+- With the Josev EV simulator, the ISO 15118-20 schedule renegotiation, pause
+  and MeterInfo are covered only by the engine's tests (test harness
+  `ev/README.md`).
+- From 0.1.0: no CRL in `PKI_MODE=own`; rate limits per gateway process; no
+  published images (build from the sources).
+
+### Key changes
+
+- ISO 15118-20 AC (EIM), preview, next to ISO 15118-2 in the same engine; the
+  Charging Loop cache with one device algorithm for both versions (ADR-005).
+- Power model: limits in A or W, pause, no 6 A floor, the station's ceiling
+  as the EV's schedule, phases, OCPP 2.0.1 charging profiles (ADR-006).
+- Security: engine, projector and relay image (Debian 12) — `libpam-modules`
+  CVE-2025-6020, `libzstd1` CVE-2026-124851 (#30); broker image (Alpine
+  3.24) — openssl CVE-2026-107494, CVE-2026-124709, busybox CVE-2026-140044
+  (#34); gorilla/websocket with the fix for GO-2026-6278 (#26).
+
+### Other changes
+
+In detail, by kind of change:
+
 ### Changed
 
 - Power model ([ADR-006](docs/adr/adr-006-power-model.md)). **contract**
@@ -173,5 +223,6 @@ None (first release).
 - Documentation: deployment guide (`docs/deployment.md`), operator's
   responsibilities (`docs/operator.md`), security review.
 
-[Unreleased]: https://github.com/chargetronic/imatra.iso15118_server/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/chargetronic/imatra.iso15118_server/compare/v0.2.0-preview.1...HEAD
+[0.2.0-preview.1]: https://github.com/chargetronic/imatra.iso15118_server/releases/tag/v0.2.0-preview.1
 [0.1.0]: https://github.com/chargetronic/imatra.iso15118_server/releases/tag/v0.1.0

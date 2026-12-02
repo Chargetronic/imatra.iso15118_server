@@ -11,8 +11,10 @@ needs only a PLC modem and a small controller. Operators read what each car
 needs — energy, departure time, state of charge — and shift or limit charging
 through an open API.
 
-**Status: version 0.1.0, released 18 November 2026**
-([release notes](https://github.com/chargetronic/imatra.iso15118_server/releases/tag/v0.1.0),
+**Status: version 0.1.0, released 18 November 2026; pre-release
+0.2.0-preview.1 on 3 December 2026**
+([0.1.0](https://github.com/chargetronic/imatra.iso15118_server/releases/tag/v0.1.0),
+[0.2.0-preview.1](https://github.com/chargetronic/imatra.iso15118_server/releases/tag/v0.2.0-preview.1),
 [CHANGELOG.md](CHANGELOG.md), [ROADMAP.md](ROADMAP.md)).
 
 **ISO 15118-20 AC (EIM): preview, off by default.** The same engine answers

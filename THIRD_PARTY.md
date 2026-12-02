@@ -8,7 +8,7 @@ Dockerfiles and `docker-compose.yml`.
 
 | Component | Used by | Licence |
 |---|---|---|
-| [libcbv2g](https://github.com/EVerest/libcbv2g) (EVerest, LF Energy) | engine: EXI codec of ISO 15118-2 / DIN 70121 (static, built in `engine/Dockerfile`) | Apache-2.0 |
+| [libcbv2g](https://github.com/EVerest/libcbv2g) (EVerest, LF Energy) | engine: EXI codec of ISO 15118-2, ISO 15118-20 and DIN 70121 (static, built in `engine/Dockerfile`) | Apache-2.0 |
 | github.com/eclipse/paho.mqtt.golang | engine, fleetgen | EPL-2.0 or EDL-1.0 (BSD-3-Clause); used under EDL-1.0 |
 | github.com/redis/go-redis/v9 | engine, relay | BSD-2-Clause |
 | github.com/lib/pq | engine, relay, projector | MIT |
