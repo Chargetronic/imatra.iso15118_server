@@ -15,13 +15,16 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from . import db
 from .auth import audit, need
 
 router = APIRouter(prefix="/v1")
-MIN_A = 6.0           # IEC 61851-1: no PWM below 6 A
+# No floor (ADR-006): 0 is a pause; a value above 0 but below the EV's minimum
+# is raised to it by the engine for each session; basic mode (PWM) raises it
+# to 6 A, the PWM minimum, and pauses with the PWM off (X1).
+MIN_A = 0.0
 MAX_DURATION_S = 86400
 
 
@@ -57,12 +60,15 @@ def _device(conn, device_id: str):
 def _active(conn, device_id: str):
     r = conn.execute(
         "SELECT command_id, limit_a, source, starts_at, expires_at, applied_at, delivered_at, acked_at, "
-        "ack_via, reaction_ms, priority, activation_id FROM limits "
+        "ack_via, reaction_ms, priority, activation_id, limit_w FROM limits "
         "WHERE device_id = %s AND cancelled_at IS NULL AND starts_at <= now() AND expires_at > now() "
         "ORDER BY priority DESC, command_id DESC LIMIT 1", (device_id,)).fetchone()  # as the engine
     if not r:
         return None
-    return {"command_id": r[0], "limit_a": float(r[1]), "source": r[2], "priority": r[10], "activation_id": r[11],
+    limit_w = float(r[12]) if r[12] is not None else None
+    return {"command_id": r[0], "limit_a": float(r[1]), "limit_w": limit_w,
+            "pause": float(r[1]) == 0 and not limit_w,
+            "source": r[2], "priority": r[10], "activation_id": r[11],
             "starts_at": r[3].isoformat(), "expires_at": r[4].isoformat(),
             "applied_at": r[5].isoformat() if r[5] else None,
             # the device's own confirmation (cmd/ack, or its CP report)
@@ -72,19 +78,29 @@ def _active(conn, device_id: str):
 
 
 class Limit(BaseModel):
-    limit_a: float = Field(..., description="per phase, A")
+    limit_a: float | None = Field(None, ge=0, description="per phase, A; 0 = pause")
+    limit_w: float | None = Field(None, ge=0, description="over the session's phases, W (converted with "
+                                  "the phases of each session); 0 = pause. Give limit_a or limit_w")
     duration_s: int = Field(..., description="how long the limit holds, s")
 
+    @model_validator(mode="after")
+    def one(self):
+        if (self.limit_a is None) == (self.limit_w is None):
+            raise ValueError("give exactly one of limit_a, limit_w")
+        return self
 
-def apply_limit(device_id: str, limit_a: float, duration_s: int, source: str,
-                max_duration_s: int = MAX_DURATION_S) -> dict:
-    """A current limit for a device: checks, replaces the active one, wakes the engine.
-    Source = the operator key's name."""
+
+def apply_limit(device_id: str, limit_a: float | None, duration_s: int, source: str,
+                max_duration_s: int = MAX_DURATION_S, limit_w: float | None = None) -> dict:
+    """A limit for a device (amps per phase or watts; 0 = pause): checks, replaces the active one,
+    wakes the engine. Source = the operator key's name."""
     with db.connect() as conn:
         _device(conn, device_id)
         station = _station_max(conn, device_id)
-        if limit_a < MIN_A:
-            raise HTTPException(422, f"limit_a below {MIN_A} A (IEC 61851-1)")
+        if limit_w is not None:
+            limit_a = 0.0
+        if limit_a is None or limit_a < MIN_A or (limit_w is not None and limit_w < 0):
+            raise HTTPException(422, "limit must be 0 (pause) or more")
         if limit_a > station:
             raise HTTPException(422, f"limit_a above the station limit {station} A")
         if not 0 < duration_s <= max_duration_s:
@@ -96,11 +112,16 @@ def apply_limit(device_id: str, limit_a: float, duration_s: int, source: str,
             conn.execute("UPDATE limits SET cancelled_at = now() WHERE device_id = %s "
                          "AND cancelled_at IS NULL AND activation_id IS NULL", (device_id,))
             cid = conn.execute(
-                "INSERT INTO limits (device_id, limit_a, expires_at, source) VALUES (%s, %s, %s, %s) "
-                "RETURNING command_id", (device_id, limit_a, expires, source)).fetchone()[0]
+                "INSERT INTO limits (device_id, limit_a, limit_w, expires_at, source) VALUES (%s, %s, %s, %s, %s) "
+                "RETURNING command_id", (device_id, limit_a, limit_w, expires, source)).fetchone()[0]
             conn.execute("SELECT pg_notify('limits', %s)", (device_id,))
-    return {"command_id": cid, "device_id": device_id, "limit_a": limit_a,
-            "expires_at": expires.isoformat(), "status": "accepted"}
+    r = {"command_id": cid, "device_id": device_id, "limit_a": limit_a,
+         "expires_at": expires.isoformat(), "status": "accepted"}
+    if limit_w is not None:
+        r["limit_w"] = limit_w
+    if limit_a == 0 and not limit_w:
+        r["pause"] = True
+    return r
 
 
 def cancel_limit(device_id: str) -> dict:
@@ -117,11 +138,14 @@ def cancel_limit(device_id: str) -> dict:
 
 
 @router.post("/devices/{device_id}/limit", status_code=202, tags=["commands"],
-             summary="Set a current limit (asynchronous; confirmed by the device)")
+             summary="Set a limit in A or W, 0 = pause (asynchronous; confirmed by the device)")
 def set_limit(device_id: str, body: Limit, who: str = Depends(need("control"))):
-    req = {"limit_a": body.limit_a, "duration_s": body.duration_s}
+    """The direct limit: a TxProfile at the top of the stack (ADR-006) for duration_s. It replaces the
+    charging profile in force (TxProfile / TxDefaultProfile); a ChargingStationMaxProfile still caps it.
+    In a digital session a value below the EV's minimum is raised to it; in basic mode to 6 A."""
+    req = {"limit_a": body.limit_a, "limit_w": body.limit_w, "duration_s": body.duration_s}
     try:
-        r = apply_limit(device_id, body.limit_a, body.duration_s, who)
+        r = apply_limit(device_id, body.limit_a, body.duration_s, who, limit_w=body.limit_w)
     except HTTPException as e:
         audit(who, "limit.set", e.status_code, device_id, request=req)
         raise

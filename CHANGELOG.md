@@ -9,8 +9,52 @@ Changes to a contract (device protocol, registry and rules, database schema,
 
 ## [Unreleased]
 
+### Changed
+
+- Power model ([ADR-006](docs/adr/adr-006-power-model.md)). **contract**
+  - The schedule given to the EV (PMaxSchedule) is the station's ceiling,
+    not the limit at ChargeParameterDiscovery: a raise of the limit now
+    reaches a session started under a lower one (the EV keeps to PMax,
+    V2G2-315). The limit in force is EVSEMaxCurrent in every Charging Loop
+    answer, as before.
+  - No 6 A floor for limits and activations: 0 is a pause; a value above 0
+    but below the EV's minimum (EVMinCurrent) is raised to it in a digital
+    session and to 6 A in basic mode. Limits and activation power levels
+    may be given in watts (`limit_w`); a limit in watts is converted with
+    the phases of each session, not the default phases and 230 V.
+  - Basic mode: `power/set` has `pause` — the PWM off towards the EV (X1,
+    constant +12 V); the device reports `cp` with out `X1`. A pause carries
+    `limit_a` 6, not 0: a device that does not know `pause` holds the PWM
+    minimum instead of reading 0 as "no limit"; the feed then gets
+    `pause.unsupported`.
+  - Phases fallback: an EV that leaves a one-phase offer (ends the session
+    after ServiceDiscovery, or asks for three phases and is refused) is
+    offered both phases for the rest of the plug-in; `phases.rejected` in the
+    feed. Schema 005 (`devices.phases_both`).
+  - Phases: only `AC_single_phase_core` is offered when the charging
+    profile in force sets `number_phases` 1, or the new rule `phases_auto`
+    decides so; a three-phase request is then refused
+    (FAILED_WrongEnergyTransferMode, V2G2-476). Applies from the next
+    session.
+  - The EV's ChargingProfile above PMax is refused
+    (FAILED_ChargingProfileInvalid, V2G2-224).
+  - NotificationMaxDelay of StopCharging from the new rule
+    `notify_max_delay_s` (default 60 s; was 0).
+  - `limit.changed` data: `pause`, `limit_w` (with `basic_phases`: the phases a
+    limit in watts is converted with in basic mode), `requested_w`, `offer_phases`,
+    `profile_id`; `command.applied` (twin) carries what the session's EV was
+    given and `raised_to_ev_min`.
+
 ### Added
 
+- Charging profiles as in OCPP 2.0.1 Smart Charging:
+  `PUT/GET/DELETE /v1/devices/{id}/charging-profiles` (ChargingStationMaxProfile,
+  TxDefaultProfile, TxProfile; stack levels; Absolute, Recurring, Relative;
+  periods in A or W with `number_phases`), `GET /v1/devices/{id}/composite-schedule`.
+  The engine follows the composite schedule with a timer on each change; a
+  TxProfile ends with its plug-in. **contract** (schema 004)
+- Fleet generator: the simulated EV picks one of the energy transfer modes
+  offered and follows a basic-mode pause.
 - **ISO 15118-20, AC charging with external identification (EIM)** next to
   ISO 15118-2 in the same engine (ADR-004): SessionSetup to SessionStop, the
   Scheduled and the Dynamic control mode (the operator's limit is the target
@@ -39,6 +83,29 @@ Changes to a contract (device protocol, registry and rules, database schema,
 - **Contract**, events: `v2g.started` protocol `iso15118-20`; `ev.parameters`
   fields `ev_min_power_w`, `ev_target_energy_wh`, `ev_max_energy_wh`,
   `ev_min_energy_wh`, `target_soc`, `min_soc`, `control_mode`.
+
+### Fixed
+
+- Device view: a limit the device confirmed could show as not confirmed
+  (`limit_confirmed_at` null in `/v1/devices`) when the confirmation
+  (`limit.applied`) reached the feed before the `limit.changed` of the same
+  command; the engine writes them in different batches, and a device
+  confirms within milliseconds. The projector now takes the confirmation
+  from the command itself in that case.
+- Session summaries: a limit applied after the device's plug-in id changed
+  without an unplug was not counted (`limits_applied` 0), and the earlier
+  plug-in ended "no unplug seen" only when the next one started
+  ([#15](https://github.com/Chargetronic/imatra.iso15118_server/issues/15)).
+  - Engine: a `plugged` with another plug-in id within `PLUG_REPEAT_S` is a
+    new plug-in, not a repeat; its `session.started` carries `supersedes`
+    (**contract**: event data, `api/schemas/events.v1.json`).
+  - Projector: an event of a plug-in id without a summary opens it
+    implicitly at the time of that event, the device's open plug-in ends
+    `superseded`; a late `session.started` of the id joins the summary and
+    takes the events waiting for it. A V2G session is not closed by an id
+    change, only by the unplug.
+  - Database: `session_summaries.implicit_start`, migration
+    `003_implicit_plug_in.sql`; `/v1/sessions` returns it (**contract**).
 
 ## [0.1.0] - 2026-11-18
 

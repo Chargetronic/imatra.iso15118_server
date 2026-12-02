@@ -20,7 +20,7 @@ answer.
 | Area | What it does |
 |---|---|
 | Charging | answers the vehicles' ISO 15118-2 and DIN 70121 requests tunnelled by the devices; controls basic (PWM) charging; applies limits to running sessions |
-| Commands | limits per device, group activations from a pool of devices, device settings, local block; each command is confirmed by the device (`cmd/ack`) and the confirmation is recorded |
+| Commands | limits per device (A or W; 0 = pause), charging profiles as in OCPP 2.0.1 (station maximum, default and per-plug-in schedules, phases), group activations from a pool of devices, device settings, local block; each limit command is confirmed by the device (`cmd/ack`) and the confirmation is recorded ([ADR-006](adr/adr-006-power-model.md)) |
 | Data for the operator | the event feed (`/v1/events`, with a cursor, without gaps or repeats) and tables of devices, sessions and plug-in summaries (`/v1`) |
 | Admission | devices by client certificate only; the registry from a service layer or kept by the operator ([registry.md](registry.md)) |
 | Housekeeping | deletes the feed and the history after their retention period ([deployment.md](deployment.md), section 8) |
@@ -71,8 +71,11 @@ answer.
 - which services it offers with the fleet and with how many devices; a
   stage of an activation reaches the devices within the times measured in
   [architecture.md](architecture.md), larger pools in waves;
-- the decision to limit a device: the server applies the limit the operator
-  sends, within the station's and the vehicle's limits.
+- the decision to limit a device: the server applies the limit or the
+  charging profile the operator sends, within the station's and the
+  vehicle's limits (a value below the vehicle's minimum is raised to it,
+  0 pauses charging); which phases to use is the operator's choice too
+  (`number_phases` in a profile), or the rule `phases_auto`.
 
 ## 5. Data and privacy
 

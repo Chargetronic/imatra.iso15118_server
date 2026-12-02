@@ -25,7 +25,8 @@ type StageStart struct {
 	Stage      int
 	Eligible   int
 	Selected   int
-	LimitA     float64 // per device (group levels: the share of one device)
+	LimitA     float64 // per device (group levels: the share of one device); for a power level the approximate current at the default phases (reports)
+	LimitW     float64 // per device for a power level: the limit sent is in watts, converted by the engine with each session's phases (ADR-006); 0 for a current level
 	Priority   int
 	Until      time.Time
 	Devices    []string // selected, with their commands: the engine writes the
@@ -65,16 +66,15 @@ type Candidate struct {
 // from the operator tables in Postgres.
 type Picker func(ctx context.Context, p Pick) ([]Candidate, error)
 
-const minLimitA = 6 // IEC 61851-1: below that a limit would stop the charging
-
 // StartDueStage starts one stage whose time has come: selects the devices
 // eligible now, writes their limits (the activation's priority, expiring at
 // its end) and the targets with their send times over the spread, and tells
 // every engine instance to drop its cached limits of those devices. nil: none due.
-// phases: to turn a power level into a current (230 V per phase).
+// phases, voltage: for the approximate current of a power level in the
+// reports; the limit itself is sent in watts (ADR-006).
 // pick: the pool (Valkey) for a selection by criteria; an explicit list of
 // devices, or one that takes offline devices too, is chosen in Postgres.
-func (s *Store) StartDueStage(ctx context.Context, phases int, pick Picker) (*StageStart, error) {
+func (s *Store) StartDueStage(ctx context.Context, phases int, voltage float64, pick Picker) (*StageStart, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -170,28 +170,38 @@ func (s *Store) StartDueStage(ctx context.Context, phases int, pick Picker) (*St
 	if phases <= 0 {
 		phases = 3
 	}
-	perPhase := func(kw float64) float64 { return kw * 1000 / (230 * float64(phases)) }
+	if voltage <= 0 {
+		voltage = 230
+	}
+	// No floor: 0 is a pause, a value below the EV's minimum is raised to it
+	// by the engine for each session (decision 28.11.2026); basic mode raises
+	// it to 6 A (the PWM minimum).
 	switch {
 	case lvl.CurrentA != nil:
-		st.LimitA = *lvl.CurrentA
+		st.LimitA = math.Floor(*lvl.CurrentA*10) / 10
 	case lvl.PowerKW != nil:
-		st.LimitA = perPhase(*lvl.PowerKW)
+		st.LimitW = math.Floor(*lvl.PowerKW * 1000)
 	case lvl.GroupPowerKW != nil && n > 0:
-		st.LimitA = perPhase(*lvl.GroupPowerKW / float64(n))
+		st.LimitW = math.Floor(*lvl.GroupPowerKW * 1000 / float64(n))
 	}
-	st.LimitA = math.Max(minLimitA, math.Floor(st.LimitA*10)/10)
-	limitW := st.LimitA * 230 * float64(phases)
+	limitW := st.LimitA * voltage * float64(phases)
+	sendA, sendW := st.LimitA, sql.NullFloat64{}
+	if st.LimitW > 0 || lvl.CurrentA == nil {
+		limitW = st.LimitW
+		st.LimitA = math.Floor(st.LimitW/(voltage*float64(phases))*10) / 10
+		sendA, sendW = 0, sql.NullFloat64{Float64: st.LimitW, Valid: true}
+	}
 
 	if n > 0 {
 		// limits: one row per device, expiring with the activation
 		lim := make([]float64, n)
 		for i := range lim {
-			lim[i] = st.LimitA
+			lim[i] = sendA
 		}
 		r, err := tx.QueryContext(ctx, `
-			INSERT INTO limits (device_id, limit_a, expires_at, source, priority, activation_id)
-			SELECT d, l, $3, 'activation', $4, $5 FROM unnest($1::text[], $2::numeric[]) AS u(d, l)
-			RETURNING device_id, command_id`, pq.Array(devs), pq.Array(lim), ends, st.Priority, st.Activation)
+			INSERT INTO limits (device_id, limit_a, limit_w, expires_at, source, priority, activation_id)
+			SELECT d, l, $6, $3, 'activation', $4, $5 FROM unnest($1::text[], $2::numeric[]) AS u(d, l)
+			RETURNING device_id, command_id`, pq.Array(devs), pq.Array(lim), ends, st.Priority, st.Activation, sendW)
 		if err != nil {
 			return nil, err
 		}

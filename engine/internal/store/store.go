@@ -27,7 +27,7 @@ func Open(dsn string) (*Store, error) { return open(dsn, 0) }
 
 // SchemaNeeded: the newest migration (api/migrations, applied by the
 // API at its start) this code relies on.
-const SchemaNeeded = "002_history_retention.sql"
+const SchemaNeeded = "004_power_model.sql"
 
 // WaitSchema blocks until the API has applied the migrations this code needs.
 // The engines, the relay and the projector start together with the API (a
@@ -242,11 +242,13 @@ func (s *Store) Energy(ctx context.Context, device string, t0 time.Time) (float6
 	return e, err
 }
 
-// LimitDevices: devices with an active limit (their TTL is renewed).
+// LimitDevices: devices with an active limit (their TTL is renewed) or a
+// charging profile (their schedule is followed).
 func (s *Store) LimitDevices(ctx context.Context) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT DISTINCT device_id FROM limits
-		WHERE cancelled_at IS NULL AND starts_at <= now() AND expires_at > now()`)
+		SELECT device_id FROM limits
+		WHERE cancelled_at IS NULL AND starts_at <= now() AND expires_at > now()
+		UNION SELECT device_id FROM charging_profiles`)
 	if err != nil {
 		return nil, err
 	}
@@ -307,10 +309,12 @@ func (s *Store) DeviceExists(ctx context.Context, device string) (bool, error) {
 	return err == nil, err
 }
 
-// Limit is the active limit command of a device (operator or UI).
+// Limit is the active limit command of a device (operator or UI). LimitA
+// and LimitW both 0: a pause.
 type Limit struct {
 	CommandID int64
 	LimitA    float64
+	LimitW    float64
 	Source    string
 	ExpiresAt time.Time
 	Applied   bool
@@ -323,9 +327,9 @@ func (s *Store) ActiveLimit(ctx context.Context, device string) (*Limit, error) 
 	var l Limit
 	var applied sql.NullTime
 	err := s.db.QueryRowContext(ctx, `
-		SELECT command_id, limit_a, source, expires_at, applied_at, priority FROM limits
+		SELECT command_id, limit_a, COALESCE(limit_w, 0), source, expires_at, applied_at, priority FROM limits
 		WHERE device_id = $1 AND cancelled_at IS NULL AND starts_at <= now() AND expires_at > now()
-		ORDER BY priority DESC, command_id DESC LIMIT 1`, device).Scan(&l.CommandID, &l.LimitA, &l.Source, &l.ExpiresAt, &applied, &l.Priority)
+		ORDER BY priority DESC, command_id DESC LIMIT 1`, device).Scan(&l.CommandID, &l.LimitA, &l.LimitW, &l.Source, &l.ExpiresAt, &applied, &l.Priority)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

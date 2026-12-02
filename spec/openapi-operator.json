@@ -15,7 +15,8 @@
         "tags": [
           "commands"
         ],
-        "summary": "Set a current limit (asynchronous; confirmed by the device)",
+        "summary": "Set a limit in A or W, 0 = pause (asynchronous; confirmed by the device)",
+        "description": "The direct limit: a TxProfile at the top of the stack (ADR-006) for duration_s. It replaces the\ncharging profile in force (TxProfile / TxDefaultProfile); a ChargingStationMaxProfile still caps it.\nIn a digital session a value below the EV's minimum is raised to it; in basic mode to 6 A.",
         "operationId": "set_limit_v1_devices__device_id__limit_post",
         "parameters": [
           {
@@ -1290,6 +1291,293 @@
           }
         }
       }
+    },
+    "/v1/devices/{device_id}/charging-profiles": {
+      "put": {
+        "tags": [
+          "charging profiles",
+          "commands"
+        ],
+        "summary": "Set a charging profile (OCPP SetChargingProfile)",
+        "description": "Replaces the profile with the same id and the one with the same purpose and stack level.\nA TxProfile needs an EV plugged in and ends with that plug-in.",
+        "operationId": "set_profile_v1_devices__device_id__charging_profiles_put",
+        "parameters": [
+          {
+            "name": "device_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Device Id"
+            }
+          },
+          {
+            "name": "x-api-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "operator API key",
+              "default": "",
+              "title": "X-Api-Key"
+            },
+            "description": "operator API key"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChargingProfile"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "charging profiles"
+        ],
+        "summary": "The device's charging profiles (OCPP GetChargingProfiles)",
+        "operationId": "get_profiles_v1_devices__device_id__charging_profiles_get",
+        "parameters": [
+          {
+            "name": "device_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Device Id"
+            }
+          },
+          {
+            "name": "purpose",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Purpose"
+            }
+          },
+          {
+            "name": "x-api-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "operator API key",
+              "default": "",
+              "title": "X-Api-Key"
+            },
+            "description": "operator API key"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "charging profiles",
+          "commands"
+        ],
+        "summary": "Clear charging profiles (OCPP ClearChargingProfile)",
+        "description": "Without parameters: every profile of the device. Otherwise those matching all given.",
+        "operationId": "clear_profiles_v1_devices__device_id__charging_profiles_delete",
+        "parameters": [
+          {
+            "name": "device_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Device Id"
+            }
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "one profile by id",
+              "title": "Id"
+            },
+            "description": "one profile by id"
+          },
+          {
+            "name": "purpose",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Purpose"
+            }
+          },
+          {
+            "name": "stack_level",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 99,
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Stack Level"
+            }
+          },
+          {
+            "name": "x-api-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "operator API key",
+              "default": "",
+              "title": "X-Api-Key"
+            },
+            "description": "operator API key"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/devices/{device_id}/composite-schedule": {
+      "get": {
+        "tags": [
+          "charging profiles"
+        ],
+        "summary": "The composite schedule (OCPP GetCompositeSchedule), as the engine computed it last",
+        "description": "24 h from computed_at: consecutive entries with limit_a / limit_w (caps; both apply), pause,\nnumber_phases and the profile in force. The direct limit is not part of it (see GET /v1/devices/{id}).",
+        "operationId": "composite_v1_devices__device_id__composite_schedule_get",
+        "parameters": [
+          {
+            "name": "device_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Device Id"
+            }
+          },
+          {
+            "name": "x-api-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "operator API key",
+              "default": "",
+              "title": "X-Api-Key"
+            },
+            "description": "operator API key"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1361,6 +1649,141 @@
         "type": "object",
         "title": "Block"
       },
+      "ChargingProfile": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Id",
+            "description": "the operator's id of the profile (per device)"
+          },
+          "stack_level": {
+            "type": "integer",
+            "maximum": 99.0,
+            "minimum": 0.0,
+            "title": "Stack Level",
+            "default": 0
+          },
+          "charging_profile_purpose": {
+            "type": "string",
+            "title": "Charging Profile Purpose"
+          },
+          "charging_profile_kind": {
+            "type": "string",
+            "title": "Charging Profile Kind"
+          },
+          "recurrency_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recurrency Kind"
+          },
+          "valid_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Valid From"
+          },
+          "valid_to": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Valid To"
+          },
+          "charging_schedule": {
+            "$ref": "#/components/schemas/ChargingSchedule"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "charging_profile_purpose",
+          "charging_profile_kind",
+          "charging_schedule"
+        ],
+        "title": "ChargingProfile"
+      },
+      "ChargingSchedule": {
+        "properties": {
+          "start_schedule": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Schedule",
+            "description": "Absolute and Recurring: start (UTC)"
+          },
+          "duration": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration",
+            "description": "seconds; none: open-ended"
+          },
+          "charging_rate_unit": {
+            "type": "string",
+            "pattern": "^(A|W)$",
+            "title": "Charging Rate Unit",
+            "description": "A per phase or W over the phases"
+          },
+          "min_charging_rate": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Charging Rate",
+            "description": "informative (OCPP); the engine uses the EV's own minimum"
+          },
+          "charging_schedule_period": {
+            "items": {
+              "$ref": "#/components/schemas/Period"
+            },
+            "type": "array",
+            "maxItems": 1024,
+            "minItems": 1,
+            "title": "Charging Schedule Period"
+          }
+        },
+        "type": "object",
+        "required": [
+          "charging_rate_unit",
+          "charging_schedule_period"
+        ],
+        "title": "ChargingSchedule"
+      },
       "ConfigIn": {
         "properties": {
           "device": {
@@ -1421,33 +1844,33 @@
             "anyOf": [
               {
                 "type": "number",
-                "minimum": 6.0
+                "minimum": 0.0
               },
               {
                 "type": "null"
               }
             ],
             "title": "Current A",
-            "description": "per phase, per device"
+            "description": "per phase, per device; 0 = pause"
           },
           "power_kw": {
             "anyOf": [
               {
                 "type": "number",
-                "exclusiveMinimum": 0.0
+                "minimum": 0.0
               },
               {
                 "type": "null"
               }
             ],
             "title": "Power Kw",
-            "description": "per device"
+            "description": "per device (sent in watts, converted with each session's phases); 0 = pause"
           },
           "group_power_kw": {
             "anyOf": [
               {
                 "type": "number",
-                "exclusiveMinimum": 0.0
+                "minimum": 0.0
               },
               {
                 "type": "null"
@@ -1463,9 +1886,30 @@
       "Limit": {
         "properties": {
           "limit_a": {
-            "type": "number",
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Limit A",
-            "description": "per phase, A"
+            "description": "per phase, A; 0 = pause"
+          },
+          "limit_w": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit W",
+            "description": "over the session's phases, W (converted with the phases of each session); 0 = pause. Give limit_a or limit_w"
           },
           "duration_s": {
             "type": "integer",
@@ -1475,7 +1919,6 @@
         },
         "type": "object",
         "required": [
-          "limit_a",
           "duration_s"
         ],
         "title": "Limit"
@@ -1526,6 +1969,40 @@
         },
         "type": "object",
         "title": "Patch"
+      },
+      "Period": {
+        "properties": {
+          "start_period": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Start Period",
+            "description": "seconds from the start of the schedule"
+          },
+          "limit": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Limit",
+            "description": "in charging_rate_unit; 0 = pause"
+          },
+          "number_phases": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Number Phases",
+            "description": "1 or 3: phases offered to the EV at the start of a session (within the station's)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "start_period",
+          "limit"
+        ],
+        "title": "Period"
       },
       "Selection": {
         "properties": {

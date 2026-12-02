@@ -40,6 +40,7 @@ typedef struct {
     int charge_progress;       // PowerDeliveryReq: 0 Start, 1 Stop
     uint8_t sa_tuple_id;       // PowerDeliveryReq
     int pause;                 // SessionStopReq: 0 Terminate, 1 Pause
+    int single_phase;          // CPD: AC_single_phase_core (else AC_three_phase_core)
 } ev_req;
 
 typedef struct {
@@ -52,6 +53,7 @@ typedef struct {
     int sa_tuple_id;           // first tuple of CPD, or ChargingStatusRes
     int has_max_current;
     int32_t max_current_da;    // EVSEMaxCurrent, in 0.1 A
+    int three_phase_offered;   // ServiceDiscoveryRes: AC_three_phase_core among the modes
 } ev_res;
 
 // supportedAppProtocolReq offering ISO 15118-2 only (SchemaID 1).

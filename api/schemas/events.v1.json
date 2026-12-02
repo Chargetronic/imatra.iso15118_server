@@ -44,7 +44,9 @@
     "device.unbound",
     "device.revoked",
     "system.registry_mismatch",
-    "device.supply_window"
+    "device.supply_window",
+    "phases.rejected",
+    "pause.unsupported"
    ]
   },
   "schema_ver": {
@@ -204,6 +206,10 @@
       "properties": {
        "cp": {
         "type": "string"
+       },
+       "supersedes": {
+        "type": "string",
+        "description": "plug-in id of the device's earlier plug-in that had no unplug: the device counted a new plug-in (its id changed) without reporting one; the earlier plug-in ends 'superseded'"
        }
       },
       "required": [],
@@ -461,10 +467,12 @@
       "type": "object",
       "properties": {
        "limit_a": {
-        "type": "number"
+        "type": "number",
+        "description": "the current the station allows now, A per phase (0 in a pause); a session's EV gets it converted with its phases and raised to its minimum (command.applied in the twin)"
        },
        "source": {
-        "type": "string"
+        "type": "string",
+        "description": "station | profile | the command's source (the operator key's name, activation)"
        },
        "reason": {
         "type": "string"
@@ -484,6 +492,34 @@
        },
        "stage": {
         "type": "integer"
+       },
+       "limit_w": {
+        "type": "number",
+        "description": "the limit in force in watts, if it is given in watts (ADR-006)"
+       },
+       "requested_w": {
+        "type": "number",
+        "description": "the command's limit in watts"
+       },
+       "pause": {
+        "type": "boolean",
+        "description": "the limit is 0: charging paused (digital: EVSEMaxCurrent 0; basic: PWM off, X1)"
+       },
+       "offer_phases": {
+        "type": "integer",
+        "enum": [
+         1,
+         3
+        ],
+        "description": "phases a session starting now is offered (profile number_phases, rule phases_auto)"
+       },
+       "profile_id": {
+        "type": "integer",
+        "description": "source profile: the charging profile in force"
+       },
+       "basic_phases": {
+        "type": "integer",
+        "description": "with limit_w: the phases used to convert it in basic mode (PWM, the station's); in a digital session the session's phases"
        }
       },
       "required": [
@@ -943,6 +979,77 @@
         "description": "the window's limit (source device_supply)"
        }
       }
+     }
+    }
+   }
+  },
+  {
+   "if": {
+    "properties": {
+     "type": {
+      "const": "phases.rejected"
+     }
+    }
+   },
+   "then": {
+    "properties": {
+     "data": {
+      "type": "object",
+      "description": "an EV left a session in which it was offered one phase only on a three-phase station; the rest of the plug-in is offered both (ADR-006). Once per plug-in.",
+      "properties": {
+       "offered_phases": {
+        "const": 1
+       },
+       "stage": {
+        "enum": [
+         "service_discovery",
+         "charge_parameter_discovery"
+        ],
+        "description": "service_discovery: the EV ended the session without asking for a mode; charge_parameter_discovery: it asked for three phases and was refused"
+       },
+       "evcc_id": {
+        "type": "string"
+       },
+       "next_offer": {
+        "const": "both"
+       }
+      },
+      "required": [
+       "offered_phases",
+       "stage",
+       "next_offer"
+      ],
+      "additionalProperties": true
+     }
+    }
+   }
+  },
+  {
+   "if": {
+    "properties": {
+     "type": {
+      "const": "pause.unsupported"
+     }
+    }
+   },
+   "then": {
+    "properties": {
+     "data": {
+      "type": "object",
+      "description": "a pause in basic mode reached a device that does not know the pause: it holds the PWM minimum (held_a) and the EV charges at it; the pause stays unconfirmed. Once per command.",
+      "properties": {
+       "command_id": {
+        "type": "integer"
+       },
+       "held_a": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "command_id",
+       "held_a"
+      ],
+      "additionalProperties": true
      }
     }
    }

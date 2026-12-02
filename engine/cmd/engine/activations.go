@@ -156,7 +156,7 @@ func (e *engine) actStep(vk *redis.Client, perTick int) {
 	}
 	for { // stages due: selection (from the pool) and limits, one transaction each
 		t0 := time.Now()
-		st, err := e.db.StartDueStage(ctx, e.def.Phases, pick)
+		st, err := e.db.StartDueStage(ctx, e.def.Phases, e.def.NominalVoltageV, pick)
 		if err != nil {
 			e.log.Error("activation stage start", "err", err)
 			break
@@ -169,7 +169,7 @@ func (e *engine) actStep(vk *redis.Client, perTick int) {
 		// with the new limit from now on.
 		if vk != nil {
 			poolTaken(ctx, vk, st.Activation, st.Devices, st.Until)
-			e.hotLimits(ctx, vk, st.Devices, st.Commands, st.LimitA, st.Priority, st.Until)
+			e.hotLimits(ctx, vk, st.Devices, st.Commands, sendLimitA(st), st.LimitW, st.Priority, st.Until)
 		} else {
 			e.forget(ctx, st.Devices)
 		}
@@ -178,7 +178,7 @@ func (e *engine) actStep(vk *redis.Client, perTick int) {
 			"from", map[bool]string{true: "pool", false: "postgres"}[st.FromPool], "start_ms", time.Since(t0).Milliseconds())
 		e.emit(ctx, events.Event{Type: events.ActivationStageStarted, Time: time.Now().UTC(),
 			Data: map[string]any{"activation_id": st.Activation, "stage": st.Stage, "devices": st.Selected,
-				"eligible": st.Eligible, "level": st.LimitA}})
+				"eligible": st.Eligible, "level": st.LimitA, "level_w": st.LimitW}})
 	}
 	// sends due, at the fleet-wide rate
 	jobs, err := e.db.TakeJobs(ctx, perTick)
@@ -359,4 +359,13 @@ func (e *engine) actWorker(vk *redis.Client) {
 			run(s.Messages)
 		}
 	}
+}
+
+// sendLimitA: the current written into the limits of a stage: 0 when the
+// level is in watts (LimitW is sent instead).
+func sendLimitA(st *store.StageStart) float64 {
+	if st.LimitW > 0 {
+		return 0
+	}
+	return st.LimitA
 }

@@ -60,6 +60,7 @@ type Req struct {
 	ChargeProgress int    // PowerDelivery: 0 Start, 1 Stop
 	SATupleID      uint8  // PowerDelivery
 	Pause          bool   // SessionStop
+	SinglePhase    bool   // CPD: AC_single_phase_core (an EV picks one of the modes offered)
 }
 
 // Res is what the generator needs from a response.
@@ -72,6 +73,7 @@ type Res struct {
 	SATupleID     int
 	MaxCurrentA   float64
 	HasMaxCurrent bool
+	ThreePhase    bool // ServiceDiscoveryRes offers AC_three_phase_core
 }
 
 const maxEXI = 1024
@@ -120,6 +122,9 @@ func EncodeReq(r *Req) ([]byte, error) {
 	if r.Pause {
 		in.pause = 1
 	}
+	if r.SinglePhase {
+		in.single_phase = 1
+	}
 	buf := make([]byte, maxEXI)
 	var out C.size_t
 	if rc := C.ev_encode_req(&in, (*C.uint8_t)(unsafe.Pointer(&buf[0])), C.size_t(len(buf)), &out); rc != C.EV_OK {
@@ -145,6 +150,7 @@ func DecodeRes(b []byte) (*Res, error) {
 		SATupleID:     int(out.sa_tuple_id),
 		HasMaxCurrent: out.has_max_current != 0,
 		MaxCurrentA:   float64(out.max_current_da) / 10,
+		ThreePhase:    out.three_phase_offered != 0,
 	}
 	n := int(out.session_id_len)
 	r.SessionID = make([]byte, n)

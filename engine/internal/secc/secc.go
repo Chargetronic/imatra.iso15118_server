@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/chargetronic/imatra.iso15118_server/engine/internal/control"
 	"github.com/chargetronic/imatra.iso15118_server/engine/internal/exi"
 )
 
@@ -39,14 +40,44 @@ const (
 )
 
 // Station-side limits and identity, from the device configuration.
+//
+// Power model (ADR-006): MaxCurrentA (station and business rules) is the
+// ceiling; the schedule given to the EV (PMax) is the ceiling, so a raise of
+// the limit always reaches the EV. What the EV may draw now is the limit
+// (LimitA / LimitW / Pause, from the operator's limit or charging profiles),
+// given in every Charging Loop answer as EVSEMaxCurrent.
 type Config struct {
 	EVSEID          string  `json:"evse_id"`
-	MaxCurrentA     float64 `json:"max_current_a"`     // station limit (its PWM), never exceeded
+	MaxCurrentA     float64 `json:"max_current_a"`     // ceiling: station limit (its PWM) and business rules, never exceeded
 	NominalVoltageV float64 `json:"nominal_voltage_v"` // no voltage measurement: nominal
-	Phases          int     `json:"phases"`            // 1 or 3
-	// LimitA is the active power limit from a partner / the UI, in amps per
-	// phase. 0 = none. Never above MaxCurrentA.
+	Phases          int     `json:"phases"`            // 1 or 3: the station's (and the rules') maximum
+	// LimitA / LimitW: the operator's direct limit (a command: CommandID set)
+	// in amps per phase or in watts over the session's phases (converted with
+	// them); both 0 with a command: a pause. Never above MaxCurrentA.
 	LimitA float64 `json:"limit_a"`
+	LimitW float64 `json:"limit_w,omitempty"`
+	// The charging profiles in force (control.At), without the direct limit:
+	// Cap* from the ChargingStationMaxProfile (always applies), Prof* from
+	// the TxProfile / TxDefaultProfile (replaced by a direct limit).
+	CapA      *float64 `json:"cap_a,omitempty"`
+	CapW      *float64 `json:"cap_w,omitempty"`
+	ProfA     *float64 `json:"prof_a,omitempty"`
+	ProfW     *float64 `json:"prof_w,omitempty"`
+	ProfPause bool     `json:"prof_pause,omitempty"`
+	// ProfPhases: number_phases of the profile in force (0: not set);
+	// ProfID: that profile.
+	ProfPhases int   `json:"prof_phases,omitempty"`
+	ProfID     int64 `json:"prof_id,omitempty"`
+	// PhasesAuto: the rule phases_auto (one phase when the power allowed is
+	// below the three-phase minimum of the EV).
+	PhasesAuto bool `json:"phases_auto,omitempty"`
+	// OfferBoth: offer one and three phases whatever the profile or the rule
+	// says: an EV left an earlier session of this plug-in in which it was
+	// offered one phase only (phases.rejected). Until the unplug.
+	OfferBoth bool `json:"offer_both,omitempty"`
+	// NotifyMaxDelayS: NotificationMaxDelay of the notifications to the EV
+	// (rule notify_max_delay_s).
+	NotifyMaxDelayS int `json:"notify_max_delay_s,omitempty"`
 	// The operator command behind LimitA (engine bookkeeping, not encoded):
 	// its id goes with the Charging Loop pair and comes back in the ack.
 	CommandID   int64     `json:"-"`
@@ -99,7 +130,9 @@ type State struct {
 	SessionID  string `json:"session_id,omitempty"` // hex, 8 bytes
 	// Plug: the device's plug-in id this session runs in (ADR-003); set by
 	// the engine from the device's messages, not used by the state machine.
-	Plug                string    `json:"plug,omitempty"`
+	Plug string `json:"plug,omitempty"`
+	// OfferedPhases: the phases offered in ServiceDiscoveryRes (1 or 3).
+	OfferedPhases       int       `json:"offered_phases,omitempty"`
 	TupleID             uint8     `json:"sa_schedule_tuple_id,omitempty"`
 	EV                  EVData    `json:"ev"`
 	StartedAt           time.Time `json:"started_at"`
@@ -137,6 +170,8 @@ type State struct {
 	// digital session from the device's readings (updated by the engine).
 	MeterRequested bool    `json:"meter_requested,omitempty"`
 	MeterWh        float64 `json:"meter_wh,omitempty"`
+	// CLRaised: the limit was below the EV's minimum and raised to it.
+	CLRaised bool `json:"cl_raised,omitempty"`
 }
 
 func NewState(now time.Time) *State {
@@ -358,17 +393,126 @@ func (st *State) sessionIDBytes() []byte {
 	return b
 }
 
+// Direct: an operator command (direct limit or activation) holds; it
+// replaces the TxProfile / TxDefaultProfile.
+func (cfg Config) Direct() bool { return cfg.CommandID != 0 || cfg.LimitA > 0 || cfg.LimitW > 0 }
+
+// Limit: the limit in force as the control model sees it: the direct limit or
+// else the profile, capped by the station maximum profile.
+func (cfg Config) Limit() control.Limit {
+	var l control.Limit
+	fp := func(v float64) *float64 { return &v }
+	if cfg.Direct() {
+		if cfg.LimitA > 0 {
+			l.A = fp(cfg.LimitA)
+		}
+		if cfg.LimitW > 0 {
+			l.W = fp(cfg.LimitW)
+		}
+		l.Pause = cfg.LimitA <= 0 && cfg.LimitW <= 0
+	} else {
+		l.A, l.W, l.Pause = cfg.ProfA, cfg.ProfW, cfg.ProfPause
+		l.ProfileID = cfg.ProfID
+	}
+	for _, c := range []struct {
+		v    *float64
+		dest **float64
+	}{{cfg.CapA, &l.A}, {cfg.CapW, &l.W}} {
+		if c.v == nil {
+			continue
+		}
+		if *c.v <= 0 {
+			l.Pause = true
+		}
+		if *c.dest == nil || *c.v < **c.dest {
+			*c.dest = fp(*c.v)
+		}
+	}
+	if cfg.ProfPhases > 0 {
+		l.Phases = &cfg.ProfPhases
+	}
+	return l
+}
+
+// HasLimit: a limit, a profile or a pause is in force.
+func (cfg Config) HasLimit() bool { return !cfg.Limit().Empty() }
+
+// effectiveCurrent: the station's view, without a session: the ceiling
+// lowered by the limit (watts over the station's phases); 0 in a pause.
 func (cfg Config) effectiveCurrent() float64 {
 	c := cfg.MaxCurrentA
-	if cfg.LimitA > 0 && cfg.LimitA < c {
-		c = cfg.LimitA
+	if a, ok := cfg.Limit().Current(cfg.phasesFor(nil), cfg.NominalVoltageV); ok && a < c {
+		c = a
 	}
 	return c
 }
 
-// EffectiveCurrentA is the current the EV is offered: station limit, lowered
-// by an active limit.
+// EffectiveCurrentA is the current the station allows now, without a
+// session: the ceiling lowered by the limit; 0 in a pause.
 func (cfg Config) EffectiveCurrentA() float64 { return cfg.effectiveCurrent() }
+
+// CurrentFor: EVSEMaxCurrent for the session: the limit converted with the
+// session's phases, raised to the EV's minimum if it is below it (0 stays 0,
+// a pause), never above the ceiling. raised: it was raised.
+func (cfg Config) CurrentFor(st *State) (float64, bool) {
+	a, ok := cfg.Limit().Current(cfg.phasesFor(st.EV.EnergyMode), cfg.NominalVoltageV)
+	if !ok {
+		return cfg.MaxCurrentA, false
+	}
+	return control.ForEV(a, cfg.MaxCurrentA, st.EV.EVMinCurrentA)
+}
+
+// BasicCurrent: the limit for basic mode (PWM): raised to 6 A; pause: PWM off
+// (X1). has false: no limit (the station's PWM).
+func (cfg Config) BasicCurrent() (limit float64, pause, has bool) {
+	if !cfg.HasLimit() {
+		return 0, false, false
+	}
+	l, p := control.Basic(cfg.effectiveCurrent(), cfg.MaxCurrentA)
+	return l, p, true
+}
+
+// offerPhases: phases offered to the EV now (ServiceDiscovery): the
+// profile's number_phases or the rule phases_auto, within the station's.
+func (cfg Config) offerPhases() int {
+	if cfg.OfferBoth && cfg.Phases == 3 {
+		return 3 // the fallback of the plug-in: both modes (phases.rejected)
+	}
+	l := cfg.Limit()
+	return control.Phases(cfg.Phases, l.Phases, cfg.PhasesAuto, l, cfg.MaxCurrentA, cfg.NominalVoltageV, nil)
+}
+
+// SinglePhaseLeft: the session was offered one phase only on a three-phase
+// station and ended before an energy transfer mode was agreed (the EV left
+// after ServiceDiscovery, or asked for three phases and was refused). The
+// next session of the plug-in is then offered both (ADR-006): an EV must
+// pick from the offered modes (V2G2-476), but a faulty EV stack must not
+// lose its digital session for it. stage: where it left.
+func (st *State) SinglePhaseLeft(cfg Config) (stage string, left bool) {
+	if st == nil || st.OfferedPhases != 1 || cfg.Phases != 3 || st.EV.EnergyMode != nil {
+		return "", false
+	}
+	if st.EndReason == reasonThreePhaseRefused {
+		return "charge_parameter_discovery", true // asked for three phases, refused
+	}
+	switch st.Phase {
+	case PhasePaymentSel, PhaseAuthorization, PhaseChargeParam:
+		return "service_discovery", true // left without asking for a mode
+	}
+	return "", false
+}
+
+// reasonThreePhaseRefused: EndReason of a ChargeParameterDiscovery refused
+// because the EV asked for three phases where one was offered.
+const reasonThreePhaseRefused = "three-phase requested, one phase offered"
+
+// OfferPhases: the phases a session starting now is offered.
+func (cfg Config) OfferPhases() int { return cfg.offerPhases() }
+
+// ceilingW: PMax of the schedule: the ceiling over the session's phases.
+func (cfg Config) ceilingW(st *State) float64 {
+	return cfg.MaxCurrentA * cfg.NominalVoltageV * float64(cfg.phasesFor(st.EV.EnergyMode))
+}
 
 func (cfg Config) phasesFor(mode *int) int {
 	if mode != nil && *mode == exi.ModeACSingle {
@@ -384,6 +528,15 @@ func acStatus(r *exi.Response) {
 	r.NotificationMaxDelay = 0
 	r.EVSENotification = 0
 	r.RCD = false
+}
+
+// notify: a notification to the EV with the delay of the rule
+// notify_max_delay_s (V2G2-679, -680).
+func notify(r *exi.Response, cfg Config, notification int) {
+	r.EVSENotification = notification
+	if notification != NotificationNone && cfg.NotifyMaxDelayS > 0 {
+		r.NotificationMaxDelay = uint16(min(cfg.NotifyMaxDelayS, 65535))
+	}
 }
 
 func stepISO2(st *State, cfg Config, env Env, q *exi.Request) (*exi.Response, []Event) {
@@ -427,8 +580,12 @@ func stepISO2(st *State, cfg Config, env Env, q *exi.Request) (*exi.Response, []
 		res.PaymentOptions = []int{1} // ExternalPayment (EIM)
 		res.ServiceID = chargeServiceID
 		res.FreeService = true
+		// The phases offered decide the EV's mode for the whole session
+		// (V2G2-476, -741): one phase on a three-phase station lowers the
+		// minimum and the maximum power without a contactor.
+		st.OfferedPhases = cfg.offerPhases()
 		res.EnergyModes = []int{exi.ModeACSingle}
-		if cfg.Phases == 3 {
+		if st.OfferedPhases == 3 {
 			res.EnergyModes = append(res.EnergyModes, exi.ModeACThree)
 		}
 		st.Phase = PhasePaymentSel
@@ -458,8 +615,12 @@ func stepISO2(st *State, cfg Config, env Env, q *exi.Request) (*exi.Response, []
 			(*q.RequestedEnergyTransferMode != exi.ModeACSingle && *q.RequestedEnergyTransferMode != exi.ModeACThree) {
 			return fail(exi.RCFailedWrongEnergyTransferMode, "DC or unknown energy transfer mode (AC only)")
 		}
-		if *q.RequestedEnergyTransferMode == exi.ModeACThree && cfg.Phases != 3 {
-			return fail(exi.RCFailedWrongEnergyTransferMode, "three-phase requested on a single-phase station")
+		offered := st.OfferedPhases
+		if offered == 0 { // a state from before the phases were recorded
+			offered = cfg.offerPhases()
+		}
+		if *q.RequestedEnergyTransferMode == exi.ModeACThree && offered != 3 {
+			return fail(exi.RCFailedWrongEnergyTransferMode, reasonThreePhaseRefused)
 		}
 		m := *q.RequestedEnergyTransferMode
 		st.EV.EnergyMode = &m
@@ -482,7 +643,14 @@ func stepISO2(st *State, cfg Config, env Env, q *exi.Request) (*exi.Response, []
 				return fail(exi.RCFailedSequenceError, "PowerDelivery(Start) while charging")
 			}
 			if *q.SAScheduleTupleID != st.TupleID {
-				return fail(18, "unknown SAScheduleTupleID") // FAILED_TariffSelectionInvalid
+				return fail(exi.RCFailedTariffSelectionInvalid, "unknown SAScheduleTupleID")
+			}
+			// V2G2-224, -478: a profile above PMax is refused.
+			pmax := cfg.ceilingW(st)
+			for _, e := range q.ChargingProfile {
+				if e.MaxPower.Float() > pmax*1.001+1 {
+					return fail(exi.RCFailedChargingProfileInvalid, fmt.Sprintf("charging profile above PMax (%.0f W > %.0f W)", e.MaxPower.Float(), pmax))
+				}
 			}
 			st.EV.ChargingProfile = q.ChargingProfile
 			st.Phase = PhaseCharging
@@ -528,7 +696,8 @@ func fillMandatory(res *exi.Response, cfg Config, st *State) {
 		}
 	case exi.KindChargeParameterDiscovery:
 		v := exi.MakePV(cfg.NominalVoltageV, exi.UnitV, 0)
-		c := exi.MakePV(cfg.effectiveCurrent(), exi.UnitA, 1)
+		a, _ := cfg.CurrentFor(st)
+		c := exi.MakePV(a, exi.UnitA, 1)
 		res.EVSENominalVoltage, res.EVSEMaxCurrent = &v, &c
 		acStatus(res)
 	case exi.KindPowerDelivery:
@@ -538,17 +707,21 @@ func fillMandatory(res *exi.Response, cfg Config, st *State) {
 			res.EVSEID = cfg.EVSEID
 		}
 		res.SAScheduleTupleID = st.TupleID
-		c := exi.MakePV(cfg.effectiveCurrent(), exi.UnitA, 1)
+		a, _ := cfg.CurrentFor(st)
+		c := exi.MakePV(a, exi.UnitA, 1)
 		res.EVSEMaxCurrent = &c
 		acStatus(res)
 	}
 }
 
-// schedule: one tuple, 24 h at the effective current. Partner schedules plug
-// in here later (several PMaxScheduleEntries).
+// schedule: one tuple, 24 h at the ceiling (ADR-006). The limit in force is
+// EVSEMaxCurrent in every answer (at 5 % the only line current restriction
+// the EV processes), so it can rise as well as fall without a renegotiation:
+// a PMax at the limit of the moment would hold the EV below a later raise
+// (V2G2-315, -673).
 func schedule(cfg Config, st *State) exi.ScheduleTuple {
 	day := uint32(86400)
-	p := cfg.effectiveCurrent() * cfg.NominalVoltageV * float64(cfg.phasesFor(st.EV.EnergyMode))
+	p := cfg.ceilingW(st)
 	return exi.ScheduleTuple{ID: st.TupleID, Entries: []exi.PMaxEntry{
 		{Start: 0, Duration: &day, PMax: exi.MakePV(p, exi.UnitW, 0)},
 	}}
@@ -572,8 +745,9 @@ func CachePair(st *State, cfg Config) (res []byte, term [][]byte, err error) {
 	if res, err = chargingStatusRes(st, cfg, NotificationNone); err != nil {
 		return nil, nil, err
 	}
-	pv := exi.MakePV(cfg.effectiveCurrent(), exi.UnitA, 1)
-	st.CLMaxCurrent = &pv
+	a, raised := cfg.CurrentFor(st)
+	pv := exi.MakePV(a, exi.UnitA, 1)
+	st.CLMaxCurrent, st.CLRaised = &pv, raised
 	stop, err := chargingStatusRes(st, cfg, NotificationStopCharging)
 	if err != nil {
 		return nil, nil, err
@@ -635,6 +809,6 @@ func CachePairOf(st *State, cfg Config, now time.Time) (*Pair, error) {
 func chargingStatusRes(st *State, cfg Config, notification int) ([]byte, error) {
 	r := &exi.Response{Kind: exi.KindChargingStatus, SessionID: st.sessionIDBytes(), ResponseCode: exi.RCOK}
 	fillMandatory(r, cfg, st)
-	r.EVSENotification = notification
+	notify(r, cfg, notification)
 	return exi.EncodeISO2Res(r)
 }

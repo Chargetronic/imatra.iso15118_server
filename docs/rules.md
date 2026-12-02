@@ -27,10 +27,12 @@ device type (`type` in the registry is for reports only).
 |---|---|---|---|
 | `rated_current_a` | number, 6–1000 | none | the device's rating: the EV is never offered more, operator limits above it are refused |
 | `install_max_current_a` | number, 6–1000 | none | the installation's limit (the breaker): the same, with the rating and the station limit — the lowest wins |
-| `phases` | 1 or 3 | the station settings | fewer phases than the station settings: the power is computed with these |
+| `phases` | 1 or 3 | the station settings | the installation's maximum: fewer phases than the station settings — the power is computed with these, and only one phase is offered to the EV; charging profiles and `phases_auto` choose within it |
 | `meter` | `clamp`, `certified` | `clamp` | quality of the energy in `session.ended`: `measured` (clamp) or `certified` |
 | `supply` | `{"below_pct", "min_current_a", "minutes"}` | none | charging windows for the device's own battery, below |
 | `topology` | `inline` (between a charging station and the EV), `integrated` (in the charging station) | `inline` | validated and kept; no handler yet: both are served alike until a station with the module built in needs its own handling |
+| `phases_auto` | `true`, `false` | `false` | one phase offered at the start of a session when the power allowed is below three phases at the EV's minimum (6 A assumed before the EV tells its own) and no charging profile sets `number_phases` (ADR-006) |
+| `notify_max_delay_s` | number, 0–300 | 60 | NotificationMaxDelay of the notifications to the EV (StopCharging) |
 
 Reserved (kept and shown, no handler until the engine speaks ISO 15118-20):
 `v2g` (`{"hw", "enabled", "max_discharge_kw"}`), `flex` (participation in
@@ -45,7 +47,7 @@ device's revision.
 | Field | Meaning | Default |
 |---|---|---|
 | `below_pct` | open a window when the battery reported by the device is below this, percent | — (mandatory) |
-| `min_current_a` | the EV's current during the window, A (6 at least, IEC 61851-1) | 6 |
+| `min_current_a` | the EV's current during the window, A (6 at least: the PWM minimum; in a digital session raised to the EV's minimum) | 6 |
 | `minutes` | length of the window | 20 |
 
 The device reports its battery in its heartbeat (`dev/<id>/status`,

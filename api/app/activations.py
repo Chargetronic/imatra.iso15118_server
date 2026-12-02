@@ -40,9 +40,10 @@ class Selection(BaseModel):
 
 
 class Level(BaseModel):
-    current_a: float | None = Field(None, ge=MIN_A, description="per phase, per device")
-    power_kw: float | None = Field(None, gt=0, description="per device")
-    group_power_kw: float | None = Field(None, gt=0, description="per stage, shared evenly by its devices")
+    current_a: float | None = Field(None, ge=MIN_A, description="per phase, per device; 0 = pause")
+    power_kw: float | None = Field(None, ge=0, description="per device (sent in watts, converted with each "
+                                   "session's phases); 0 = pause")
+    group_power_kw: float | None = Field(None, ge=0, description="per stage, shared evenly by its devices")
 
     @model_validator(mode="after")
     def one(self):
