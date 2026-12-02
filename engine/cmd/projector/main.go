@@ -794,6 +794,8 @@ func (p *projector) digital(ctx context.Context, tx *sql.Tx, e *ev) error {
 			proto, mode = "urn:iso:15118:2:2013:MsgDef", "iso15118-2-ac"
 		case "din70121":
 			proto, mode = "urn:din:70121:2012:MsgDef", "din70121-soc"
+		case "iso15118-20":
+			proto, mode = "urn:iso:std:iso:15118:-20:AC", "iso15118-20-ac"
 		}
 		evcc, _ := str(e.Data, "evcc_id").(string)
 		return set(`protocol = COALESCE(protocol, NULLIF($2, '')), mode = COALESCE(mode, NULLIF($3, '')),
