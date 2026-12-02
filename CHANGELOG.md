@@ -24,6 +24,9 @@ Changes to a contract (device protocol, registry and rules, database schema,
   against the text of ISO 15118-20:2022 (ADR-004); Amendment 1 not yet. Offered in the handshake before
   ISO 15118-2 only when `ISO20_ENABLED=true` and the device's connection to
   the EV runs TLS 1.3. Off by default. **contract** (setting)
+- **Contract**, layer signing (`asyncapi-layer.yaml`): `alg`
+  `ecdsa-p521-sha512` for TLS 1.3 to an ISO 15118-20 EV (CertificateVerify
+  with the P-521 SECC key, SHA-512 digest); `ecdsa-p256-sha256` unchanged.
 - **Contract**, device protocol: `Up.pt` / `Down.pt` carry the ISO 15118-20
   payload types 0x8002, 0x8003 and 0x8101; the Charging Loop pair has the kind
   `prefix` for ISO 15118-20 (ADR-005: prefix compare and the device's own
