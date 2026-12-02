@@ -86,6 +86,9 @@ Changes to a contract (device protocol, registry and rules, database schema,
 
 ### Fixed
 
+- Broker image: the base image's packages are upgraded at build (openssl
+  CVE-2026-107494, CVE-2026-124709; busybox CVE-2026-140044 in
+  eclipse-mosquitto:2), as the gateway image already does.
 - Device view: a limit the device confirmed could show as not confirmed
   (`limit_confirmed_at` null in `/v1/devices`) when the confirmation
   (`limit.applied`) reached the feed before the `limit.changed` of the same
