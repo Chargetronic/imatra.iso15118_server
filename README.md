@@ -15,6 +15,14 @@ through an open API.
 ([release notes](https://github.com/chargetronic/imatra.iso15118_server/releases/tag/v0.1.0),
 [CHANGELOG.md](CHANGELOG.md), [ROADMAP.md](ROADMAP.md)).
 
+**ISO 15118-20 AC (EIM): preview, off by default.** The same engine answers
+an EV in ISO 15118-2 or ISO 15118-20, whichever the EV and the device's
+connection allow (-20 needs TLS 1.3 to the EV); `ISO20_ENABLED=true` turns it
+on. Tested with the Josev EV simulator in the
+[test harness](https://github.com/Chargetronic/imatra.test_harness), not yet
+on hardware or with production vehicles; limitations in
+[ADR-004](docs/adr/adr-004-iso15118-20-ac.md). Testers welcome.
+
 ## How it works
 
 The device at the charger is a thin proxy: it tunnels the EV's messages over

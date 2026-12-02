@@ -55,7 +55,7 @@ Changes to a contract (device protocol, registry and rules, database schema,
   TxProfile ends with its plug-in. **contract** (schema 004)
 - Fleet generator: the simulated EV picks one of the energy transfer modes
   offered and follows a basic-mode pause.
-- **ISO 15118-20, AC charging with external identification (EIM)** next to
+- **ISO 15118-20, AC charging with external identification (EIM)**, preview, next to
   ISO 15118-2 in the same engine (ADR-004): SessionSetup to SessionStop, the
   Scheduled and the Dynamic control mode (the operator's limit is the target
   power in Dynamic, a schedule renegotiation on the side stream 0x8101 in
