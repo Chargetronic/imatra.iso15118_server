@@ -55,6 +55,34 @@ Changes to a contract (device protocol, registry and rules, database schema,
   TxProfile ends with its plug-in. **contract** (schema 004)
 - Fleet generator: the simulated EV picks one of the energy transfer modes
   offered and follows a basic-mode pause.
+- **ISO 15118-20, AC charging with external identification (EIM)**, preview, next to
+  ISO 15118-2 in the same engine (ADR-004): SessionSetup to SessionStop, the
+  Scheduled and the Dynamic control mode (the operator's limit is the target
+  power in Dynamic, a schedule renegotiation on the side stream 0x8101 in
+  Scheduled), MeterInfo when the EV asks for it, time stamps in microseconds
+  of SECC time, the EV's energy requests and SoC in `ev.parameters`; in
+  Scheduled the schedule carries a single-level PriceLevelSchedule
+  (V2G20-2176). A full session with Josev 0.31.2 (Dynamic and Scheduled,
+  TCP and TLS 1.3 with the vehicle certificate, loop answers from the cache)
+  passes. The session record of an ISO 15118-20 session carries its
+  protocol and mode (`iso15118-20-ac`). Checked
+  against the text of ISO 15118-20:2022 (ADR-004); Amendment 1 not yet. Offered in the handshake before
+  ISO 15118-2 only when `ISO20_ENABLED=true` and the device's connection to
+  the EV runs TLS 1.3. Off by default. **contract** (setting)
+- **Contract**, layer signing (`asyncapi-layer.yaml`): `alg`
+  `ecdsa-p521-sha512` for TLS 1.3 to an ISO 15118-20 EV (CertificateVerify
+  with the P-521 SECC key, SHA-512 digest); `ecdsa-p256-sha256` unchanged.
+- **Contract**, device protocol: `Up.pt` / `Down.pt` carry the ISO 15118-20
+  payload types 0x8002, 0x8003 and 0x8101; the Charging Loop pair has the kind
+  `prefix` for ISO 15118-20 (ADR-005: prefix compare and the device's own
+  64-bit time stamp, microseconds, in the cached answer, above the pair's
+  `ts`); `Up.last_ts` reports the device's last one. One device algorithm for
+  both versions: ISO 15118-2 pairs carry `pt`, `req_bits` (the whole request)
+  and `term_pt` too, without time stamp offsets. Devices that do not know it send every loop
+  request to the server.
+- **Contract**, events: `v2g.started` protocol `iso15118-20`; `ev.parameters`
+  fields `ev_min_power_w`, `ev_target_energy_wh`, `ev_max_energy_wh`,
+  `ev_min_energy_wh`, `target_soc`, `min_soc`, `control_mode`.
 
 ### Fixed
 

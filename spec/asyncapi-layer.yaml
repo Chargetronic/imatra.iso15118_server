@@ -199,8 +199,15 @@ components:
       properties:
         v: { type: integer, const: 1 }
         id: { type: string, minLength: 1, description: 'Chosen by the device; repeated in the answer' }
-        alg: { type: string, enum: [ecdsa-p256-sha256], description: 'ISO 15118-2 TLS 1.2 ECDHE_ECDSA: signature of ServerKeyExchange' }
-        digest: { type: string, contentEncoding: base64, description: 'SHA-256 of the data to sign, 32 bytes' }
+        alg:
+          type: string
+          enum: [ecdsa-p256-sha256, ecdsa-p521-sha512]
+          description: |
+            ecdsa-p256-sha256: ISO 15118-2, TLS 1.2 ECDHE_ECDSA, signature of
+            ServerKeyExchange with the P-256 SECC key. ecdsa-p521-sha512:
+            ISO 15118-20, TLS 1.3 CertificateVerify (ecdsa_secp521r1_sha512)
+            with the P-521 SECC key under the ISO 15118-20 V2G root.
+        digest: { type: string, contentEncoding: base64, description: 'Digest of the data to sign: SHA-256, 32 bytes (ecdsa-p256-sha256); SHA-512, 64 bytes (ecdsa-p521-sha512)' }
     SignResponse:
       type: object
       required: [v, id]
@@ -216,7 +223,7 @@ components:
             no key — the layer has no SECC key; registry unavailable — try
             again later; unknown device; revoked; rate limit — too many
             requests from the device in the last minute; unsupported alg;
-            bad digest — not base64 or not 32 bytes; sign failed.
+            bad digest — not base64 or not the digest size of the alg; sign failed.
     CredRequest:
       type: object
       required: [v, id, csr, binding_ver]
