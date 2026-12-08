@@ -3,4 +3,4 @@
 
 # for api/tests (not in the image)
 pytest==9.2.0
-httpx2==2.16.2          # the TestClient of Starlette 1.10+
+httpx2==2.18.0          # the TestClient of Starlette 1.10+
