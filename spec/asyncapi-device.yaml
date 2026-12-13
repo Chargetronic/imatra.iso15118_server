@@ -103,7 +103,7 @@ channels:
       clPush: { $ref: '#/components/messages/clPush' }
   ctrl:
     address: dev/{deviceId}/ctrl
-    description: Commands without a payload of their own; today only `ttl_renew`.
+    description: Commands without a payload of their own; `ttl_renew` and `cred_check`.
     parameters:
       deviceId: { $ref: '#/components/parameters/deviceId' }
     messages:
@@ -193,7 +193,14 @@ operations:
   sendCtrl:
     action: send
     channel: { $ref: '#/channels/ctrl' }
-    summary: TTL renewal of the cache pair and limits, every `DEVICE_TTL_RENEW_S` (300 s) by the leader
+    summary: TTL renewal every `DEVICE_TTL_RENEW_S` (300 s) by the leader; `cred_check` after a registry change
+    description: |
+      `ttl_renew` extends the cache pair and limits by `ttl_s`. `cred_check`
+      is sent when a registry message of the service layer for the device is
+      applied (`spec/asyncapi-registry.yaml`): its binding changed, so the
+      device asks the layer for its certificate now (`cred/req` in
+      `spec/asyncapi-layer.yaml`) instead of at its daily time. The device
+      finishes a running EV session before it leaves this deployment.
     tags: [{ name: control }]
     bindings:
       mqtt: { qos: 1, retain: false }
@@ -291,6 +298,11 @@ components:
     ctrl:
       name: Ctrl
       payload: { $ref: '#/components/schemas/Ctrl' }
+      examples:
+        - name: ttlRenew
+          payload: { v: 1, cmd: ttl_renew, ttl_s: 1200, t_srv: 1763214000000000 }
+        - name: credCheck
+          payload: { v: 1, cmd: cred_check, binding_ver: 13, t_srv: 1763214000000000 }
     config:
       name: Config
       payload: { $ref: '#/components/schemas/Config' }
@@ -461,8 +473,9 @@ components:
       required: [v, cmd, t_srv]
       properties:
         v: { $ref: '#/components/schemas/ProtocolVersion' }
-        cmd: { type: string, enum: [ttl_renew] }
-        ttl_s: { type: integer, description: 'New TTL from now' }
+        cmd: { type: string, enum: [ttl_renew, cred_check] }
+        ttl_s: { type: integer, description: 'ttl_renew: new TTL from now' }
+        binding_ver: { type: integer, format: int64, description: 'cred_check: the binding version of the registry message; a device already on this version or a later one does nothing' }
         t_srv: { $ref: '#/components/schemas/Micros' }
 
     Config:

@@ -8,7 +8,7 @@
 //	dev/<device>/v2g/down  engine -> device   the response
 //	dev/<device>/trace     device -> server   timing of the delivered response
 //	dev/<device>/cl/push   engine -> device   Charging Loop pair without a request
-//	dev/<device>/ctrl      engine -> device   commands (ttl_renew)
+//	dev/<device>/ctrl      engine -> device   commands (ttl_renew, cred_check)
 //	dev/<device>/config    engine -> device   settings (retained)
 //	dev/<device>/status    device -> server   heartbeat (retained) + LWT
 //	dev/<device>/cp        device -> server   CP state (retained), on every change
@@ -130,13 +130,22 @@ type Push struct {
 	CL   *CachePair `json:"cl"`
 }
 
-// Ctrl is a command; "ttl_renew" only renews the TTL.
+// Ctrl is a command: "ttl_renew" renews the TTL; "cred_check" tells the
+// device that its binding changed in the service layer's registry, so it asks
+// the layer for its certificate (cred/req) now instead of at its daily time.
 type Ctrl struct {
-	V    int    `json:"v"`
-	Cmd  string `json:"cmd"`
-	TTLS int    `json:"ttl_s,omitempty"`
-	TSrv int64  `json:"t_srv"`
+	V          int    `json:"v"`
+	Cmd        string `json:"cmd"`
+	TTLS       int    `json:"ttl_s,omitempty"`
+	BindingVer int64  `json:"binding_ver,omitempty"`
+	TSrv       int64  `json:"t_srv"`
 }
+
+// Ctrl commands.
+const (
+	CtrlTTLRenew  = "ttl_renew"
+	CtrlCredCheck = "cred_check"
+)
 
 // Config is the device's settings (retained, versioned).
 type Config struct {

@@ -80,6 +80,13 @@ If the stored registry differs, the server reads the registry again and writes
 | `unbound` | out of the activation pool, its limits in force cancelled; a running session goes on to its end | `device.unbound` |
 | `revoked` | served no more, at once (the same barrier as the operator's local block); a later `bound` lifts it | `device.revoked` |
 
+After each applied message the engine also sends the device `ctrl`
+`{"cmd":"cred_check","binding_ver":N}`. A device connected to this deployment
+then asks the layer for its certificate at once (`cred/req`,
+`spec/asyncapi-layer.yaml`) instead of at its daily time; a device that is
+not connected here learns the same from the layer's retained
+`dev/<id>/cred/notify`. The device finishes a running session before it moves.
+
 Only the leading engine reads the registry, with an ordinary subscription (a
 shared one gets no retained messages). A new leader reads it all again; since
 a message is applied only with a greater `binding_ver`, repeats, late messages
