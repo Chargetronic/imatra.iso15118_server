@@ -37,8 +37,10 @@ servers:
       certificate it uses with a deployment. ACL: a device may write
       `dev/<own id>/sign/req`, `dev/<own id>/cred/req`,
       `dev/<own id>/cred/moved` and read `dev/<own id>/sign/res`,
-      `dev/<own id>/cred/res`. Connections are short: at the start of an EV
-      session and once a day.
+      `dev/<own id>/cred/res`, `dev/<own id>/cred/notify`. Connections are
+      short: at the start of an EV session, once a day, and when the device
+      learns that its binding changed (`cred/notify` here, or `ctrl`
+      `cred_check` from its deployment, `spec/asyncapi-device.yaml`).
     variables:
       layer:
         description: DNS name of the layer's broker
@@ -74,6 +76,13 @@ channels:
       deviceId: { $ref: '#/components/parameters/deviceId' }
     messages:
       credResponse: { $ref: '#/components/messages/credResponse' }
+  credNotify:
+    address: dev/{deviceId}/cred/notify
+    description: The binding changed; ask `cred/req` now.
+    parameters:
+      deviceId: { $ref: '#/components/parameters/deviceId' }
+    messages:
+      credNotify: { $ref: '#/components/messages/credNotify' }
   credMoved:
     address: dev/{deviceId}/cred/moved
     description: The device now works with the deployment of the given binding (end of a move between operators).
@@ -106,7 +115,7 @@ operations:
   receiveCredReq:
     action: receive
     channel: { $ref: '#/channels/credReq' }
-    summary: Once a day, at the time given by `next_req` of the previous answer
+    summary: Once a day, at the time given by `next_req` of the previous answer, and at once after `cred/notify` or `ctrl` `cred_check`
     description: |
       The CSR must be signed with the device's own key — the key of its
       certificate with the layer (pinned on the first request). Certificates
@@ -119,6 +128,19 @@ operations:
     summary: Binding and certificate (7 days), or refusal
     bindings:
       mqtt: { qos: 1, retain: false }
+  sendCredNotify:
+    action: send
+    channel: { $ref: '#/channels/credNotify' }
+    summary: On every change of the device's binding, retained
+    description: |
+      Retained, so a device that is not connected gets it at its next
+      connection. A device whose last `cred/req` already carried this
+      `binding_ver` or a later one ignores it; otherwise it sends `cred/req`
+      at once (after a running EV session, if the answer moves it to another
+      deployment). Its deployment also sends `ctrl` `cred_check` when it
+      applies the registry message, for a device that is connected there.
+    bindings:
+      mqtt: { qos: 1, retain: true }
   receiveCredMoved:
     action: receive
     channel: { $ref: '#/channels/credMoved' }
@@ -185,6 +207,12 @@ components:
             next_req: '2026-11-16T22:41:00Z'
         - name: refused
           payload: { v: 1, id: 'c-20261116', error: unbound }
+    credNotify:
+      name: CredNotify
+      payload: { $ref: '#/components/schemas/CredNotify' }
+      examples:
+        - name: changed
+          payload: { v: 1, binding_ver: 13 }
     credMoved:
       name: CredMoved
       payload: { $ref: '#/components/schemas/CredMoved' }
@@ -263,6 +291,12 @@ components:
                 disabled / no cloud ca — the deployment cannot be served now;
                 bad csr; key mismatch — the CSR is not signed with the
                 device's own key; rate limit — too many certificates in 24 h.
+    CredNotify:
+      type: object
+      required: [v, binding_ver]
+      properties:
+        v: { type: integer, const: 1 }
+        binding_ver: { type: integer, format: int64, description: 'The binding now in force' }
     CredMoved:
       type: object
       required: [v, binding_ver]

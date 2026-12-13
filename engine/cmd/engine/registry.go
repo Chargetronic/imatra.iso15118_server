@@ -22,6 +22,14 @@ package main
 //	         session goes on to its end; device.unbound
 //	revoked  served no more at once (the local block's barrier); device.revoked
 //
+// Every applied message also sends the device ctrl {"cmd":"cred_check",
+// "binding_ver"} (QoS 1, not retained): a device connected here learns at
+// once that its binding changed and asks the layer for its certificate
+// (cred/req) instead of waiting for its daily time. A device that is not
+// connected here gets the same news from the layer itself (retained
+// dev/<id>/cred/notify on the layer's broker). The device decides when to
+// move; a running session goes on to its end.
+//
 // Only the leader reads it, with an ordinary subscription: a shared one
 // ($share) gets no retained messages. A new leader subscribes and gets the
 // whole registry again — that is the full reconciliation; a message is
@@ -45,6 +53,7 @@ import (
 
 	"github.com/chargetronic/imatra.iso15118_server/engine/internal/events"
 	"github.com/chargetronic/imatra.iso15118_server/engine/internal/store"
+	"github.com/chargetronic/imatra.iso15118_server/engine/internal/tunnel"
 )
 
 const (
@@ -57,6 +66,8 @@ var (
 		"Registry messages applied, by state (bound, unbound, revoked).", "state")
 	mRegistryIgnored = reg.Counter("engine_registry_ignored_total",
 		"Registry messages not applied: repeats, late or already seen (binding_ver not greater), malformed.")
+	mCredCheck = reg.Counter("engine_registry_cred_check_total",
+		"ctrl cred_check sent to devices after a registry change (the device asks the layer for its certificate).")
 	mRegistryMismatch = reg.Counter("engine_registry_mismatch_total",
 		"Daily digests of the layer that did not match the stored registry (re-read).")
 )
@@ -191,7 +202,18 @@ func (e *engine) applyRegistry(r store.RegistryEntry) {
 	}
 	// The feed event also updates the pool record (luaHot: out of / back in the pool).
 	e.emit(ctx, events.Event{Type: typ, Device: r.Device, Time: at.UTC(), Data: data})
+	e.credCheck(r.Device, r.BindingVer)
 	e.log.Info("registry", "device", r.Device, "state", r.State, "binding_ver", r.BindingVer, "previous", prev)
+}
+
+// credCheck: the device's binding changed; it asks the layer now.
+func (e *engine) credCheck(dev string, ver int64) {
+	if e.client == nil {
+		return
+	}
+	b, _ := json.Marshal(tunnel.Ctrl{V: tunnel.Version, Cmd: tunnel.CtrlCredCheck, BindingVer: ver, TSrv: nowUS()})
+	e.client.Publish(tunnel.CtrlTopic(dev), 1, false, b)
+	mCredCheck.Inc()
 }
 
 func (e *engine) onDigest(_ mqtt.Client, m mqtt.Message) {

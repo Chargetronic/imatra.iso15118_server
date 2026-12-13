@@ -1434,7 +1434,7 @@ func (e *engine) renewLoop() {
 			}
 		}
 		for _, d := range devices {
-			b, _ := json.Marshal(tunnel.Ctrl{V: tunnel.Version, Cmd: "ttl_renew", TTLS: e.dev.TTLS, TSrv: nowUS()})
+			b, _ := json.Marshal(tunnel.Ctrl{V: tunnel.Version, Cmd: tunnel.CtrlTTLRenew, TTLS: e.dev.TTLS, TSrv: nowUS()})
 			e.client.Publish(tunnel.CtrlTopic(d), 1, false, b)
 		}
 	}

@@ -219,7 +219,7 @@ station PWM.
 | Field | Values | Meaning |
 |---|---|---|
 | `Up.event` | `open`, `closed` | EV TCP/TLS connection opened / closed (`reason` with `closed`) |
-| `Ctrl.cmd` | `ttl_renew` | extend the pair and limits by `ttl_s` |
+| `Ctrl.cmd` | `ttl_renew`, `cred_check` | extend the pair and limits by `ttl_s`; the binding changed in the registry (`binding_ver`): ask the layer for the certificate now |
 | `CPState.mode` | `digital`, `transit`, `basic`, `X1`, `F`, `E` | requested CP mode |
 | `CPState.out` | `mask`, `transit`, `X1`, `F`, `E` | applied towards the EV |
 | `CPState.ev` | `A`–`E` | EV state, IEC 61851-1 |

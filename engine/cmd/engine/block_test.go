@@ -51,11 +51,13 @@ func TestDeviceOfTopic(t *testing.T) {
 // recClient records publishes; the rest of mqtt.Client is not used.
 type recClient struct {
 	mqtt.Client
-	topics []string
+	topics   []string
+	payloads []interface{}
 }
 
-func (r *recClient) Publish(topic string, _ byte, _ bool, _ interface{}) mqtt.Token {
+func (r *recClient) Publish(topic string, _ byte, _ bool, p interface{}) mqtt.Token {
 	r.topics = append(r.topics, topic)
+	r.payloads = append(r.payloads, p)
 	return doneToken{}
 }
 

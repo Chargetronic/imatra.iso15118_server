@@ -9,6 +9,16 @@ Changes to a contract (device protocol, registry and rules, database schema,
 
 ## [Unreleased]
 
+### Added
+
+- **contract** Device protocol: `ctrl` `cred_check` with `binding_ver`. The
+  engine sends it when it applies a registry message for a device, so a
+  device connected to this deployment asks the service layer for its
+  certificate at once instead of at its daily time. Metric
+  `engine_registry_cred_check_total`.
+- **contract** Device ↔ layer: retained `dev/<id>/cred/notify`
+  `{"v":1,"binding_ver"}` from the layer; the device then sends `cred/req`.
+
 ## [0.2.0-preview.1] - 2026-12-03
 
 Pre-release. ISO 15118-2 AC is supported as in 0.1.0. ISO 15118-20 AC is a
