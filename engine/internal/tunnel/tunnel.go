@@ -174,11 +174,11 @@ type Config struct {
 
 // CPState is the device's CP report (fields used by the engine).
 type CPState struct {
-	Mode    string         `json:"mode"` // requested: digital | transit | basic | X1 | F | E
-	Out     string         `json:"out"`  // applied: mask | transit | X1 | F | E
-	Duty    float64        `json:"duty"` // mask duty, % (5 digital; limit / 0.6 basic)
-	LimitA  *float64       `json:"limit_a"`
-	EV      string         `json:"ev"` // EV state A..E
+	Mode   string   `json:"mode"` // requested: digital | transit | basic | X1 | F | E
+	Out    string   `json:"out"`  // applied: mask | transit | X1 | F | E
+	Duty   float64  `json:"duty"` // mask duty, % (5 digital; limit / 0.6 basic)
+	LimitA *float64 `json:"limit_a"`
+	EV     string   `json:"ev"` // EV state A..E
 	// Station: the station's own PWM as the device sees it: "duty" (%) and
 	// "max_a", the current it offers by IEC 61851-1 (StationMaxA).
 	Station map[string]any `json:"station"`
