@@ -29,6 +29,31 @@ One model per device, the same for every protocol; each protocol translates it.
 (`rated_current_a`, `install_max_current_a`); the phases of the station lowered by the rule
 `phases`. Physical: it does not change with operator commands.
 
+**Station ceiling in a digital session** (14.12.2026). The EV sees 5 % for the whole
+digital session (decision 14.12.2026, as EVerest's `ac_enforce_hlc` for the home case), so
+EVSEMaxCurrent (ISO 15118-20: the power) is all that limits it, and the server must never
+give more than the station carries. Two parts:
+
+- *Static ceiling* (`MaxCurrentA`): the lowest of `max_current_a`, the device's `rated_a`
+  (status with `connect`, a device with its own charge controller), the rules
+  `rated_current_a` and `install_max_current_a`. Phases: the lowest of the device's
+  `phases`, the rule `phases` and the settings. PMax of the schedule; a limit above it is
+  refused (422).
+- *The station's own PWM* in this plug-in (`cp` `station.max_a`, or `station.duty` by IEC
+  61851-1 Table A.8 when a device does not send it: 8–10 % → 6 A, 10–85 % → duty × 0.6,
+  85–96 % → (duty − 64) × 2.5, 96–97 % → 80 A, 100 % → 0): a cap like the
+  ChargingStationMaxProfile, not part of the static ceiling. The station keeps its PWM for
+  the whole plug-in and may change it; a change gives the session a new loop answer at
+  once. As a cap it leaves PMax at the static ceiling, so a later raise still reaches the
+  EV (V2G2-315, -673); 0 (station at 100 %, no energy) is a pause; the raise to the EV's
+  minimum never goes above it. A limit above it is accepted and held to it: event
+  `limit.capped`, metric `engine_limit_capped_total`. `/v1/devices/{id}`: `station_max_a`
+  (static), `station_pwm_a`, `rated_a`, `phases`, `ceiling_a`, `ceiling_source`; the power
+  ack's `applied_a` in the limit.
+
+ISO 15118-20 (preview) follows the same model; its parameter discovery takes the effective
+current at that moment, as for the other limits.
+
 **Charging profiles** — OCPP 2.0.1 Smart Charging, no new scheme (decision 28.11.2026):
 `ChargingStationMaxProfile` caps everything; `TxProfile` (the current plug-in only,
 removed when the EV is unplugged) overrides `TxDefaultProfile`; within a purpose the

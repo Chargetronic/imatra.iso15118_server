@@ -68,6 +68,8 @@ const (
 	// know the pause in basic mode holds the PWM minimum instead.
 	PhasesRejected   = "phases.rejected"
 	PauseUnsupported = "pause.unsupported"
+	// The station's own PWM holds the EV below the limit in force.
+	LimitCapped = "limit.capped"
 )
 
 // Event before it gets its place in the feed (dseq, id).

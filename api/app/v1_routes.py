@@ -36,19 +36,38 @@ def _rule_a(rules: dict, key: str) -> float | None:
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and 6 <= v <= 1000 else None
 
 
-def _station_max(conn, device_id: str) -> float:
-    """The station limit as the engine uses it: the settings, lowered by the device's
-    rating and the installation's limit (business rules)."""
+def _ceiling(conn, device_id: str) -> dict:
+    """The station ceiling as the engine uses it (ADR-006): the static one (the settings, lowered
+    by the device's rating and the business rules) and the station's own PWM of this plug-in,
+    which varies (a cap on the limit, not part of the static ceiling)."""
     row = conn.execute(
         "SELECT (config->'station'->>'max_current_a')::float FROM device_configs "
         "WHERE device_id = %s ORDER BY version DESC LIMIT 1", (device_id,)).fetchone()
     c = row[0] if row and row[0] else float(os.environ.get("EVSE_MAX_CURRENT_A", "32"))
-    r = conn.execute("SELECT rules FROM devices WHERE device_id = %s", (device_id,)).fetchone()
+    src = "settings"
+    r = conn.execute("SELECT rules, rated_a, station_max_a, device_phases FROM devices WHERE device_id = %s",
+                     (device_id,)).fetchone()
+    rated = float(r[1]) if r and r[1] is not None else None
+    if rated is not None and 0 < rated < c:
+        c, src = rated, "rated_a"
     for k in ("rated_current_a", "install_max_current_a"):
         lim = _rule_a(r[0] if r else {}, k)
         if lim is not None and lim < c:
-            c = lim
-    return c
+            c, src = lim, k
+    pwm = float(r[2]) if r and r[2] is not None else None
+    out = {"static_a": c, "station_pwm_a": pwm, "rated_a": rated,
+           "phases": int(r[3]) if r and r[3] is not None else None,
+           "ceiling_a": c, "ceiling_source": src}
+    if pwm is not None and pwm < c:
+        out["ceiling_a"], out["ceiling_source"] = pwm, "station_pwm"
+    return out
+
+
+def _station_max(conn, device_id: str) -> float:
+    """The static station limit: the settings, lowered by the device's rating and the
+    installation's limit (business rules). A limit above it is refused; the station's own PWM
+    varies within a plug-in, so a limit above it is accepted and held to it (limit.capped)."""
+    return _ceiling(conn, device_id)["static_a"]
 
 
 def _device(conn, device_id: str):
@@ -60,7 +79,7 @@ def _device(conn, device_id: str):
 def _active(conn, device_id: str):
     r = conn.execute(
         "SELECT command_id, limit_a, source, starts_at, expires_at, applied_at, delivered_at, acked_at, "
-        "ack_via, reaction_ms, priority, activation_id, limit_w FROM limits "
+        "ack_via, reaction_ms, priority, activation_id, limit_w, applied_a FROM limits "
         "WHERE device_id = %s AND cancelled_at IS NULL AND starts_at <= now() AND expires_at > now() "
         "ORDER BY priority DESC, command_id DESC LIMIT 1", (device_id,)).fetchone()  # as the engine
     if not r:
@@ -74,7 +93,9 @@ def _active(conn, device_id: str):
             # the device's own confirmation (cmd/ack, or its CP report)
             "delivered_at": r[6].isoformat() if r[6] else None,
             "confirmed_at": r[7].isoformat() if r[7] else None,
-            "confirmed_via": r[8], "reaction_ms": r[9]}
+            "confirmed_via": r[8], "reaction_ms": r[9],
+            # the current the device applied (power ack), below limit_a when the station offers less
+            "applied_a": float(r[13]) if r[13] is not None else None}
 
 
 class Limit(BaseModel):
@@ -245,6 +266,14 @@ def operator_view(conn, device_id: str) -> dict:
 
 @router.get("/devices/{device_id}", tags=["devices"], summary="One device: live state, attributes, limit in force")
 def device(device_id: str, response: Response, who: str = Depends(need("read"))):
+    """Live state of one device. Station ceiling (ADR-006): `station_max_a` is the static station
+    limit (settings, lowered by the device's `rated_a` and the business rules
+    `rated_current_a`, `install_max_current_a`; a limit above it is refused with 422);
+    `station_pwm_a` the current the station offers by its own PWM in this plug-in (null: unknown
+    or none); `ceiling_a` what holds the EV now, the lower of the two, and `ceiling_source` what
+    set it (`settings`, `rated_a`, `rated_current_a`, `install_max_current_a`, `station_pwm`);
+    `phases` the phases the device reported. A limit above the station's PWM is accepted and
+    held to it (event `limit.capped`); `limit.applied_a` is the current the device applied."""
     from .events_routes import tables_lag_ms
     with db.connect() as conn:
         _device(conn, device_id)
@@ -266,12 +295,18 @@ def device(device_id: str, response: Response, who: str = Depends(need("read")))
         soc = conn.execute(
             "SELECT ev_soc_start, ended_at, mode FROM sessions WHERE device_id = %s AND ev_soc_start IS NOT NULL "
             "ORDER BY started_at DESC LIMIT 1", (device_id,)).fetchone()
+        ce = _ceiling(conn, device_id)
         return {"device_id": device_id, "online": on[0], **view,
                 "blocked": {"at": on[2].isoformat(), "reason": on[3]} if on[2] else None,
                 "last_soc": {"soc": float(soc[0]), "at": soc[1].isoformat() if soc[1] else None,
                              "source": soc[2]} if soc else None,
                 "last_seen_at": on[1].isoformat() if on[1] else None,
-                "station_max_a": _station_max(conn, device_id), "limit": _active(conn, device_id),
+                # static station limit (settings, rules, the device's rating; a limit above it is
+                # refused) and what holds the EV now: the lower of it and the station's own PWM
+                "station_max_a": ce["static_a"], "station_pwm_a": ce["station_pwm_a"],
+                "rated_a": ce["rated_a"], "phases": ce["phases"],
+                "ceiling_a": ce["ceiling_a"], "ceiling_source": ce["ceiling_source"],
+                "limit": _active(conn, device_id),
                 # Device metering: current by phase (clamps), power and energy at the nominal voltage
                 "metering": {"i_a": [float(x) for x in m[0]], "p_w": float(m[1]), "at": m[3].isoformat()}
                 if m else None,

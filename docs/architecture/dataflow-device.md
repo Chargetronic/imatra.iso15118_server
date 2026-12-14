@@ -125,7 +125,7 @@ sequenceDiagram
   participant E as Engine
 
   EV->>D: CP state B (plugged in)
-  D->>B: cp {mode: digital, out: mask, duty: 5, ev: B, event: plugged, plug}
+  D->>B: cp {mode: digital, out: mask, duty: 5, ev: B, event: plugged, plug, station: {duty, max_a}}
   B->>E: cp
   Note over E: plug-in → session.started
   EV->>D: SLAC (ISO 15118-3), SDP (UDP 15118)
@@ -228,6 +228,9 @@ station PWM.
 | `CPSet.mode` | `digital`, `transit` | 5 % to the EV, or station PWM through |
 | `CPSet.cmd` / `via` | `restart` / `X1`, `F` | CP restart pulse for `hold_s` |
 | `Status.event` | `connect` | first status after (re)connecting |
+| `Status.rated_a`, `phases` | A per phase; `1`, `3` | with `connect`, a device with its own controller: part of the station ceiling (ADR-006) |
+| `CPState.station.max_a` | A per phase, or null | the station's current by its PWM (IEC 61851-1); sent with `plugged` and on every change of the station duty, also in a digital session; the server caps the EV to it |
+| `Ack.applied_a` | A | power: the current the device actually applied |
 | `Ack.kind` | `pair`, `power` | what is confirmed |
 | `Ack.result` | pair: `installed`, `stale`, `rejected`; power: `applied`, `held`, `cleared`, `stale` | see the contract |
 | `Up.pt` | `0x8001` | V2GTP payload type EXI |

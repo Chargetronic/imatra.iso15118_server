@@ -68,6 +68,15 @@ type Config struct {
 	// ProfID: that profile.
 	ProfPhases int   `json:"prof_phases,omitempty"`
 	ProfID     int64 `json:"prof_id,omitempty"`
+	// StationA: the current the station offers now by its own PWM, as the
+	// device reports it (cp station.max_a, IEC 61851-1); nil: unknown (no
+	// station PWM, or a device with its own controller). It varies within a
+	// plug-in, so it is a cap like the ChargingStationMaxProfile, not part of
+	// MaxCurrentA: the schedule (PMax, -20 EVSEMaxPower in the parameter
+	// discovery) stays at the static ceiling and a later raise of the
+	// station's PWM still reaches the EV (V2G2-315, -673). 0: no energy (the
+	// station at 100 %), a pause.
+	StationA *float64 `json:"station_a,omitempty"`
 	// PhasesAuto: the rule phases_auto (one phase when the power allowed is
 	// below the three-phase minimum of the EV).
 	PhasesAuto bool `json:"phases_auto,omitempty"`
@@ -417,7 +426,7 @@ func (cfg Config) Limit() control.Limit {
 	for _, c := range []struct {
 		v    *float64
 		dest **float64
-	}{{cfg.CapA, &l.A}, {cfg.CapW, &l.W}} {
+	}{{cfg.CapA, &l.A}, {cfg.CapW, &l.W}, {cfg.StationA, &l.A}} {
 		if c.v == nil {
 			continue
 		}
@@ -432,6 +441,19 @@ func (cfg Config) Limit() control.Limit {
 		l.Phases = &cfg.ProfPhases
 	}
 	return l
+}
+
+// Capped: the station's PWM (StationA) holds the EV below the limit the
+// operator, the profiles or the ceiling would give (amps per phase over the
+// station's phases). requested: the current without the station's PWM.
+func (cfg Config) Capped() (requested, station float64, capped bool) {
+	if cfg.StationA == nil {
+		return 0, 0, false
+	}
+	free := cfg
+	free.StationA = nil
+	requested = free.effectiveCurrent()
+	return requested, *cfg.StationA, *cfg.StationA < requested-0.05
 }
 
 // HasLimit: a limit, a profile or a pause is in force.
@@ -459,7 +481,13 @@ func (cfg Config) CurrentFor(st *State) (float64, bool) {
 	if !ok {
 		return cfg.MaxCurrentA, false
 	}
-	return control.ForEV(a, cfg.MaxCurrentA, st.EV.EVMinCurrentA)
+	// never above what the station's PWM offers, not even to reach the EV's
+	// minimum: the station would not carry it
+	ceiling := cfg.MaxCurrentA
+	if cfg.StationA != nil && *cfg.StationA < ceiling {
+		ceiling = *cfg.StationA
+	}
+	return control.ForEV(a, ceiling, st.EV.EVMinCurrentA)
 }
 
 // BasicCurrent: the limit for basic mode (PWM): raised to 6 A; pause: PWM off

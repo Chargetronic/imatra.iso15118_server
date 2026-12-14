@@ -242,6 +242,7 @@
           "devices"
         ],
         "summary": "One device: live state, attributes, limit in force",
+        "description": "Live state of one device. Station ceiling (ADR-006): `station_max_a` is the static station\nlimit (settings, lowered by the device's `rated_a` and the business rules\n`rated_current_a`, `install_max_current_a`; a limit above it is refused with 422);\n`station_pwm_a` the current the station offers by its own PWM in this plug-in (null: unknown\nor none); `ceiling_a` what holds the EV now, the lower of the two, and `ceiling_source` what\nset it (`settings`, `rated_a`, `rated_current_a`, `install_max_current_a`, `station_pwm`);\n`phases` the phases the device reported. A limit above the station's PWM is accepted and\nheld to it (event `limit.capped`); `limit.applied_a` is the current the device applied.",
         "operationId": "device_v1_devices__device_id__get",
         "parameters": [
           {

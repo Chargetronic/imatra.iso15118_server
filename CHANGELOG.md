@@ -18,6 +18,18 @@ Changes to a contract (device protocol, registry and rules, database schema,
   `engine_registry_cred_check_total`.
 - **contract** Device ↔ layer: retained `dev/<id>/cred/notify`
   `{"v":1,"binding_ver"}` from the layer; the device then sends `cred/req`.
+- **contract** Station ceiling in a digital session (ADR-006): the server
+  never gives the EV more than the station carries. Device protocol: `cp`
+  `station.max_a` (the station's current by its PWM, IEC 61851-1 Table A.8;
+  taken from `station.duty` when a device does not send it), `status`
+  `rated_a` and `phases` with `connect`, power ack `applied_a`. The station's
+  PWM caps EVSEMaxCurrent and the loop answer (ISO 15118-2 and -20), a change
+  gives a new loop answer at once; the schedule stays at the static ceiling.
+  Database: `devices.station_max_a`, `rated_a`, `device_phases`,
+  `limits.applied_a` (migration 006). `/v1/devices/{id}`: `station_pwm_a`,
+  `rated_a`, `phases`, `ceiling_a`, `ceiling_source`, `limit.applied_a`; a
+  device's `rated_a` lowers the static limit (422 above it). Event
+  `limit.capped`, metric `engine_limit_capped_total`.
 
 ## [0.2.0-preview.1] - 2026-12-03
 

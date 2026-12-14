@@ -550,6 +550,7 @@ func (e *engine) onCP(_ mqtt.Client, m mqtt.Message) {
 	e.emit(ctx, events.Event{Type: events.CPChanged, Device: device, SessionID: sid, Time: at, Plug: st.Plug,
 		Data: cpData(st)})
 	e.watchStop(device, st)
+	e.stationPWM(ctx, device, st)
 	if st.Mode == "basic" && st.Out == "X1" {
 		// a pause in basic mode reached the CP (PWM off towards the EV)
 		if cfg := e.stationConfig(ctx, device); cfg.CommandID != 0 {
@@ -820,6 +821,13 @@ func (e *engine) stationConfigStored(ctx context.Context, device string) secc.Co
 // change of a limit or a configuration goes through refresh() (NOTIFY limits /
 // config, limit expiry), so a cached value is never older than the last change.
 func (e *engine) stationDefaults(ctx context.Context, cfg secc.Config, device string) secc.Config {
+	// what the device reported: its rating and phases (a device with its own
+	// controller) before the rules, the station's PWM in this plug-in
+	if f, err := e.db.DeviceFacts(ctx, device); err != nil {
+		e.log.Warn("device facts", "device", device, "err", err)
+	} else {
+		cfg = applyFacts(cfg, f)
+	}
 	cfg = applyRules(cfg, e.deviceRules(ctx, device)) // business rules: rating, installation, phases, phases_auto, notify delay
 	if both, err := e.db.PhasesBoth(ctx, device); err != nil {
 		e.log.Warn("phases fallback", "device", device, "err", err)
@@ -1075,6 +1083,10 @@ func (e *engine) refresh(device, why string) {
 	tm.mark("power")
 	if why != "catch-up" { // a catch-up re-sends, nothing changed
 		e.feedLater(e.limitEvent(device, cfg, why)) // off the send path
+		if ev, ok := cappedEvent(device, cfg); ok {
+			mLimitCapped.Inc()
+			e.feedLater(ev)
+		}
 	}
 	var o store.OpenSession
 	var cl *tunnel.CachePair
@@ -1147,7 +1159,7 @@ func (e *engine) onAck(_ mqtt.Client, m mqtt.Message) {
 	// reaction time = arrival of the ack - sending of the command, both on the
 	// server's clock (ADR-003); onAck runs in the MQTT callback, so this is
 	// the arrival, not a queue
-	e.confirm(context.Background(), device, "", a.CommandID, via, a.Result, recvAt(m), a.Plug)
+	e.confirmApplied(device, a.CommandID, via, a.Result, recvAt(m), a.Plug, a.AppliedA)
 }
 
 // confirm: queues a device confirmation for ackWriter. Confirmations are
@@ -1155,11 +1167,17 @@ func (e *engine) onAck(_ mqtt.Client, m mqtt.Message) {
 // batches, and the reaction time comes from the device's clock, so writing
 // them a little later changes no figure.
 func (e *engine) confirm(_ context.Context, device, _ string, commandID int64, via, result string, at time.Time, plug string) {
+	e.confirmApplied(device, commandID, via, result, at, plug, nil)
+}
+
+// confirmApplied: confirm with the current the device applied (power ack
+// applied_a), nil when it did not say.
+func (e *engine) confirmApplied(device string, commandID int64, via, result string, at time.Time, plug string, appliedA *float64) {
 	applied := result == "installed" || result == "applied"
 	if !applied && result != "held" {
 		return // stale, rejected, cleared
 	}
-	a := store.Ack{CommandID: commandID, Device: device, Via: via, Applied: applied, At: at, Plug: plug}
+	a := store.Ack{CommandID: commandID, Device: device, Via: via, Applied: applied, At: at, Plug: plug, AppliedA: appliedA}
 	select {
 	case e.acks <- a:
 	default: // full: write this one now
@@ -1236,6 +1254,9 @@ func (e *engine) limitEvent(device string, cfg secc.Config, why string) events.E
 	}
 	if cfg.ProfID != 0 && cfg.CommandID == 0 {
 		d["source"], d["profile_id"] = "profile", cfg.ProfID
+	}
+	if cfg.StationA != nil {
+		d["station_a"] = *cfg.StationA // the station's own PWM (cp station.max_a)
 	}
 	if cfg.CommandID != 0 {
 		d["source"], d["command_id"], d["requested_a"] = cfg.LimitSource, cfg.CommandID, cfg.LimitA
@@ -1326,6 +1347,11 @@ func (e *engine) onStatus(c mqtt.Client, m mqtt.Message) {
 		return
 	}
 	e.publishConfig(ctx, device)
+	if changed, err := e.db.SetRating(ctx, device, st.RatedA, st.Phases); err != nil {
+		e.log.Warn("device rating", "device", device, "err", err)
+	} else if changed {
+		e.dropStation(device) // the ceiling changed: read it again (the power below, the pair after)
+	}
 	e.publishPower(ctx, device)
 
 	open, err := e.st.Open(ctx, device)

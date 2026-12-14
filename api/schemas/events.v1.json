@@ -46,7 +46,8 @@
     "system.registry_mismatch",
     "device.supply_window",
     "phases.rejected",
-    "pause.unsupported"
+    "pause.unsupported",
+    "limit.capped"
    ]
   },
   "schema_ver": {
@@ -1048,6 +1049,46 @@
       "required": [
        "command_id",
        "held_a"
+      ],
+      "additionalProperties": true
+     }
+    }
+   }
+  },
+  {
+   "if": {
+    "properties": {
+     "type": {
+      "const": "limit.capped"
+     }
+    }
+   },
+   "then": {
+    "properties": {
+     "data": {
+      "type": "object",
+      "description": "the station's own PWM (or the device rating) holds the EV below the limit of the operator, the profiles or the station settings: what the EV gets (applied_a) and what was asked (requested_a), amps per phase. Emitted with the limit change that caused it.",
+      "properties": {
+       "requested_a": {
+        "type": "number"
+       },
+       "applied_a": {
+        "type": "number"
+       },
+       "source": {
+        "type": "string",
+        "enum": [
+         "station_pwm"
+        ]
+       },
+       "command_id": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "requested_a",
+       "applied_a",
+       "source"
       ],
       "additionalProperties": true
      }
