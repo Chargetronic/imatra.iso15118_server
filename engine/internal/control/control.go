@@ -436,3 +436,24 @@ func Phases(station int, asked *int, auto bool, l Limit, ceilingA, voltage float
 	}
 	return 3
 }
+
+// StationCurrent: the current a station offers by its own PWM duty cycle,
+// amps per phase (IEC 61851-1, Table A.8). ok false: the duty carries no
+// current (3–7 %: the station's own digital signal; a value the table does not
+// allow). 100 %: no energy available, 0 (a pause).
+func StationCurrent(duty float64) (a float64, ok bool) {
+	switch {
+	case duty >= 99.5: // X1, constant +12 V
+		return 0, true
+	case duty < 8 || duty > 97:
+		return 0, false
+	case duty < 10:
+		return BasicMinA, true
+	case duty <= 85:
+		return duty * 0.6, true
+	case duty <= 96:
+		return (duty - 64) * 2.5, true
+	default:
+		return 80, true
+	}
+}

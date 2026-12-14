@@ -312,6 +312,8 @@ components:
       examples:
         - name: heartbeat
           payload: { online: true, event: connect, sw: '0.3.2', platform: 'virtual', ev_connected: true, loop_active: true, config_ver: 7, config_rev: 2, t: 1763214000000000 }
+        - name: connectController
+          payload: { online: true, event: connect, sw: '0.4.0', platform: 'controller', rated_a: 16, phases: 3, config_ver: 7, config_rev: 2, t: 1763214000000000 }
         - name: lastWill
           payload: { online: false }
     cp:
@@ -319,7 +321,7 @@ components:
       payload: { $ref: '#/components/schemas/CPState' }
       examples:
         - name: pluggedDigital
-          payload: { mode: digital, out: mask, duty: 5, ev: B, event: plugged, plug: '9f2c01ab-4', station: { duty: 53.3 }, t: 1763214000000000 }
+          payload: { mode: digital, out: mask, duty: 5, ev: B, event: plugged, plug: '9f2c01ab-4', station: { duty: 53.3, max_a: 31.98 }, t: 1763214000000000 }
     cpSet:
       name: CPSet
       payload: { $ref: '#/components/schemas/CPSet' }
@@ -513,6 +515,8 @@ components:
         config_ver: { type: integer, format: int64, description: 'Applied Config.ver' }
         config_rev: { type: integer, description: 'Applied Config.rev' }
         battery_pct: { type: number, minimum: 0, maximum: 100, description: 'The device''s own battery, if it has one (rule supply)' }
+        rated_a: { type: number, minimum: 6, description: 'With event connect: the rating of a device with its own charge controller, A per phase; part of the station ceiling. An adapter between a station and the EV does not send it (the station PWM tells its current: cp station.max_a)' }
+        phases: { type: integer, enum: [1, 3], description: 'With event connect: phases of a device with its own charge controller; used to turn watts into amps before the business rules and the settings' }
         t: { $ref: '#/components/schemas/Micros', description: 'Device clock, diagnostics only' }
 
     CPState:
@@ -526,9 +530,25 @@ components:
         ev: { type: string, enum: [A, B, C, D, E], description: 'EV state per IEC 61851-1' }
         station:
           type: object
-          description: The station's own PWM as the device sees it
+          description: |
+            The station's own PWM as the device sees it. The station keeps its
+            PWM for the whole plug-in (in a digital session only the EV sees
+            5 %), so the device reports it with `event: plugged` and on every
+            change of the station duty, also during a digital session.
           properties:
             duty: { type: number, description: 'Station PWM duty, %' }
+            max_a:
+              type: [number, 'null']
+              minimum: 0
+              description: |
+                The current the station offers by its PWM, A per phase (IEC
+                61851-1, Table A.8): 8–10 % → 6; 10–85 % → duty × 0.6;
+                85–96 % → (duty − 64) × 2.5; 96–97 % → 80; 100 % (X1, no
+                energy) → 0; null otherwise (3–7 %: the station's own digital
+                signal; values the table does not allow). Part of the station
+                ceiling: the server never gives the EV more (EVSEMaxCurrent,
+                ISO 15118-20 power). Absent: the server takes it from `duty`
+                by the same table.
           additionalProperties: true
         power: { type: [boolean, 'null'], description: 'Line powered' }
         event: { type: string, enum: [plugged, unplugged] }
@@ -595,5 +615,6 @@ components:
             (older than the one held), rejected (a local termination runs).
             power: applied (CP on the station PWM side, mask set), held (kept
             until the CP gets there: a digital session runs), cleared, stale.
+        applied_a: { type: number, minimum: 0, description: 'power, applied: the current the device actually applies, A; below limit_a when the station PWM offers less' }
         plug: { $ref: '#/components/schemas/PlugId' }
         t: { $ref: '#/components/schemas/Micros', description: 'Device clock, diagnostics only' }

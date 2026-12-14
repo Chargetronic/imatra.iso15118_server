@@ -179,6 +179,8 @@ type CPState struct {
 	Duty    float64        `json:"duty"` // mask duty, % (5 digital; limit / 0.6 basic)
 	LimitA  *float64       `json:"limit_a"`
 	EV      string         `json:"ev"` // EV state A..E
+	// Station: the station's own PWM as the device sees it: "duty" (%) and
+	// "max_a", the current it offers by IEC 61851-1 (StationMaxA).
 	Station map[string]any `json:"station"`
 	Power   *bool          `json:"power"`
 	Event   string         `json:"event,omitempty"` // plugged | unplugged
@@ -192,6 +194,19 @@ type CPState struct {
 	Plug      string `json:"plug,omitempty"`
 	PluggedMs *int64 `json:"plugged_ms,omitempty"`
 	T         int64  `json:"t,omitempty"`
+}
+
+// StationMaxA: the station's current by its PWM as the device reported it
+// (station.max_a), else from station.duty by IEC 61851-1 (a device that does
+// not send max_a). ok false: no station PWM that carries a current.
+func (c CPState) StationMaxA(fromDuty func(float64) (float64, bool)) (float64, bool) {
+	if v, ok := c.Station["max_a"].(float64); ok && v >= 0 {
+		return v, true
+	}
+	if d, ok := c.Station["duty"].(float64); ok && fromDuty != nil {
+		return fromDuty(d)
+	}
+	return 0, false
 }
 
 // Telemetry: phase currents (clamps), power and energy at the nominal voltage.
@@ -218,6 +233,11 @@ type CPSet struct {
 type Status struct {
 	Online bool   `json:"online"`
 	Event  string `json:"event,omitempty"` // "connect" on the first status after (re)connecting
+	// RatedA, Phases: a device with its own charge controller reports its
+	// rating (amps per phase) and phases with "connect"; an adapter between
+	// a station and the EV does not (the station's PWM tells its current).
+	RatedA *float64 `json:"rated_a,omitempty"`
+	Phases *int     `json:"phases,omitempty"`
 }
 
 // DeviceFromTopic returns <device> of "dev/<device>/...".
@@ -257,6 +277,9 @@ type Ack struct {
 	Result    string `json:"result"`
 	Plug      string `json:"plug,omitempty"` // ADR-003
 	T         int64  `json:"t"`              // device wall clock, diagnostics only (the reaction time is the server's)
+	// AppliedA (power): the current the device actually applied, below the
+	// requested one when the station's PWM is lower.
+	AppliedA *float64 `json:"applied_a,omitempty"`
 }
 
 func AckTopic() string { return Root + "/+/cmd/ack" }
