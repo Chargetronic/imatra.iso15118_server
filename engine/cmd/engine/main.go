@@ -364,6 +364,7 @@ func (e *engine) onUp(_ mqtt.Client, m mqtt.Message) {
 		return
 	}
 	if up.Sampled {
+		e.notDrawing(ctx, device, sess.State) // the EV in the loop: does it take current?
 		// Answered from the cache already: only a liveness sign of the loop
 		// (journal only: at scale the TTL and the heartbeat carry liveness).
 		// ISO 15118-20: an EV that asks for MeterInfo from now on gets it in
@@ -414,7 +415,9 @@ func (e *engine) onUp(_ mqtt.Client, m mqtt.Message) {
 			break
 		}
 		// A changed Charging Loop answer goes to the device with this response.
+		below := sess.State.CLBelowMin
 		cl = e.tag(cfg, e.pair(sess.State, cfg, false))
+		e.belowMin(device, below, sess.State)
 		// State first, then the answer: a crash after publishing must not lose
 		// the step the EV already saw. The step's feed events are saved with
 		// the state, in one step.
@@ -489,6 +492,9 @@ func (e *engine) onUp(_ mqtt.Client, m mqtt.Message) {
 	}
 	if res.Close && sess.State.Protocol == exi.NamespaceDIN {
 		e.afterSoC(ctx, device, sess.ID)
+	}
+	if !e.dev.CacheEnabled && (res.RequestType == "ChargingStatusReq" || res.RequestType == "AC_ChargeLoopReq") {
+		e.notDrawing(ctx, device, sess.State) // no cache: every loop request comes here, no samples
 	}
 	log.Info("exchange", "req", res.RequestType, "res", res.ResponseType,
 		"phase", sess.State.Phase, "srv_us", down.TSrvTx-tSrvRx, "cl", cl != nil)
@@ -698,6 +704,7 @@ func (e *engine) onTelemetry(_ mqtt.Client, m mqtt.Message) {
 	if _, err := e.st.Power(ctx, device, sid, ord, recvAt(m), t.Plug, t.PTotal, t.EWh); err != nil {
 		e.log.Warn("power event", "device", device, "err", err)
 	}
+	e.notePower(device, t.PTotal)
 	e.meterPair(ctx, device, false) // ISO 15118-20 MeterInfo: the new energy into the pair
 }
 
@@ -1100,9 +1107,11 @@ func (e *engine) refresh(device, why string) {
 			return
 		}
 		o = open[0]
+		below := o.State.CLBelowMin
 		if cl = e.tag(cfg, e.pair(o.State, cfg, why == whyResend)); cl == nil {
 			return
 		}
+		e.belowMin(device, below, o.State)
 		tm.mark("pair")
 		err = e.st.Save(ctx, &o.Session)
 		tm.mark("save")
@@ -1122,6 +1131,9 @@ func (e *engine) refresh(device, why string) {
 		data["evse_max_current_a"] = o.State.CLMaxCurrent.Float()
 		if o.State.CLRaised {
 			data["raised_to_ev_min"] = true // the limit was below the EV's minimum
+		}
+		if o.State.CLBelowMin != nil {
+			data["below_ev_min_a"] = *o.State.CLBelowMin // allowed, below the EV's minimum: 0 given
 		}
 	}
 	kind := "command.applied"

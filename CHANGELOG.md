@@ -30,6 +30,14 @@ Changes to a contract (device protocol, registry and rules, database schema,
   `rated_a`, `phases`, `ceiling_a`, `ceiling_source`, `limit.applied_a`; a
   device's `rated_a` lowers the static limit (422 above it). Event
   `limit.capped`, metric `engine_limit_capped_total`.
+- **contract** Below the EV's minimum (ADR-006): a limit below the minimum
+  the EV declared is raised to it within the ceiling and the station's PWM;
+  when those are below the minimum the EV is given 0 (event
+  `limit.below_ev_min`) instead of a current it would not take. ISO
+  15118-20 Dynamic: the same for the target power (a limit below the EV's
+  minimum power is now raised to it). Event `ev.not_drawing` (metric
+  `engine_ev_not_drawing_total`; `EV_NOT_DRAWING_S`, `EV_NOT_DRAWING_W`): an
+  EV in its loop allowed a current takes none.
 
 ## [0.2.0-preview.1] - 2026-12-03
 

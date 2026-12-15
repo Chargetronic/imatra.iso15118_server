@@ -51,6 +51,20 @@ give more than the station carries. Two parts:
   (static), `station_pwm_a`, `rated_a`, `phases`, `ceiling_a`, `ceiling_source`; the power
   ack's `applied_a` in the limit.
 
+**Below the EV's minimum** (15.12.2026). The minimum the EV declares (ISO 15118-2
+EVMinCurrent, ISO 15118-20 EVMinimumChargePower) is the only lower bound in a digital
+session; 6 A is the floor of the PWM only. A limit below it is still raised to it
+(28.11.2026), but never above the ceiling or the station's PWM. When those are below the
+minimum, the EV is given 0: it would not take the lower current anyway, and a pause of the
+server's is known as one (event `limit.below_ev_min`, once when it starts; a raise of the
+station's PWM or the ceiling gives a new loop answer at once). ISO 15118-20 Dynamic
+follows the same rule for its target power. An EV may still take nothing although it may
+(a full battery, its own schedule, a minimum higher than declared); it does not say so. The
+engine sees it from the device's power on the loop samples: below `EV_NOT_DRAWING_W`
+(100 W) for `EV_NOT_DRAWING_S` (60 s) while given more than 0, event `ev.not_drawing`,
+metric `engine_ev_not_drawing_total`. Learning each EV's real minimum (per EVCCID) belongs
+to the service layer, later.
+
 ISO 15118-20 (preview) follows the same model; its parameter discovery takes the effective
 current at that moment, as for the other limits.
 
@@ -74,7 +88,7 @@ maximum profile still caps it.
 | Limit in force | EVSEMaxCurrent in every Charging Loop answer (the cache pair) | PWM duty (`power/set`) |
 | Limit in W | converted with the phases of the session and the nominal voltage | converted with the station's phases |
 | 0 | EVSEMaxCurrent 0: pause within the session | PWM off, X1 (constant +12 V) |
-| Above 0, below the EV's minimum | raised to the EV's minimum (EVMinCurrent) | raised to 6 A |
+| Above 0, below the EV's minimum | raised to the EV's minimum (EVMinCurrent), within the ceiling and the station's PWM; if those are below the minimum, 0 (`limit.below_ev_min`) | raised to 6 A |
 | Phases | offered at the start of the session: `AC_single_phase_core` only, when the profile asks for one phase or `phases_auto` decides so; for the whole session (V2G2-476, -741) | not possible (the PWM does not tell phases) |
 
 Why the raise to the EV minimum and no error (decision 28.11.2026): the EV chooses its level

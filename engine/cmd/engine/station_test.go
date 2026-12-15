@@ -4,9 +4,12 @@
 package main
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/chargetronic/imatra.iso15118_server/engine/internal/control"
+	"github.com/chargetronic/imatra.iso15118_server/engine/internal/exi"
 	"github.com/chargetronic/imatra.iso15118_server/engine/internal/rules"
 	"github.com/chargetronic/imatra.iso15118_server/engine/internal/secc"
 	"github.com/chargetronic/imatra.iso15118_server/engine/internal/store"
@@ -71,5 +74,51 @@ func TestStationMaxFromReport(t *testing.T) {
 		if ok != c.ok || (ok && (a-c.a > 1e-9 || c.a-a > 1e-9)) {
 			t.Errorf("%v: %v %v", c.station, a, ok)
 		}
+	}
+}
+
+func TestNotDrawingBookkeeping(t *testing.T) {
+	e := &engine{st: newMemState()} // without Valkey: in memory
+	dev := "t-idle-1"
+	if w, ok := e.powerNow(context.Background(), dev); !ok || w != 0 {
+		t.Fatal("never reported: nothing flows")
+	}
+	e.notePower(dev, 3200)
+	if w, _ := e.powerNow(context.Background(), dev); w != 3200 {
+		t.Fatal("power not kept")
+	}
+	t0 := time.Now()
+	if since, said := e.idleMark(context.Background(), dev, true, t0); !since.Equal(t0) || said {
+		t.Fatal("first idle mark")
+	}
+	if since, _ := e.idleMark(context.Background(), dev, true, t0.Add(time.Minute)); !since.Equal(t0) {
+		t.Fatal("idle since moved")
+	}
+	e.idleSaid(context.Background(), dev)
+	if _, said := e.idleMark(context.Background(), dev, true, t0.Add(2*time.Minute)); !said {
+		t.Fatal("said once per idle period")
+	}
+	e.idleMark(context.Background(), dev, false, t0.Add(3*time.Minute)) // draws again
+	if since, said := e.idleMark(context.Background(), dev, true, t0.Add(4*time.Minute)); said || !since.Equal(t0.Add(4*time.Minute)) {
+		t.Fatal("a new idle period")
+	}
+}
+
+func TestLoopAllowed(t *testing.T) {
+	pv := exi.MakePV(16, exi.UnitA, 1)
+	st := &secc.State{Phase: secc.PhaseCharging, CLMaxCurrent: &pv}
+	if loopAllowed(st, false) != 16 || loopAllowed(st, true) != 0 {
+		t.Fatal("charging, paused")
+	}
+	b := 4.0
+	st.CLBelowMin = &b
+	if loopAllowed(st, false) != 0 {
+		t.Fatal("the server's own pause below the EV minimum")
+	}
+	if loopAllowed(&secc.State{Phase: secc.PhasePowerDelivery}, false) != 0 {
+		t.Fatal("outside the loop")
+	}
+	if loopAllowed(&secc.State{Phase: secc.PhaseCharging, Protocol: exi.NamespaceISO20AC}, false) != 1 {
+		t.Fatal("-20 in the loop")
 	}
 }

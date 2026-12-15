@@ -70,6 +70,11 @@ const (
 	PauseUnsupported = "pause.unsupported"
 	// The station's own PWM holds the EV below the limit in force.
 	LimitCapped = "limit.capped"
+	// What the station allows is below the minimum the EV declared: the EV
+	// is given 0 (a pause of the server's). An EV in its Charging Loop allowed
+	// a current takes none.
+	LimitBelowEVMin = "limit.below_ev_min"
+	EVNotDrawing    = "ev.not_drawing"
 )
 
 // Event before it gets its place in the feed (dseq, id).
