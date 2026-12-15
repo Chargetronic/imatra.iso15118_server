@@ -364,6 +364,7 @@ func (e *engine) onUp(_ mqtt.Client, m mqtt.Message) {
 		return
 	}
 	if up.Sampled {
+		e.notDrawing(ctx, device, sess.State) // the EV in the loop: does it take current?
 		// Answered from the cache already: only a liveness sign of the loop
 		// (journal only: at scale the TTL and the heartbeat carry liveness).
 		// ISO 15118-20: an EV that asks for MeterInfo from now on gets it in
@@ -414,7 +415,9 @@ func (e *engine) onUp(_ mqtt.Client, m mqtt.Message) {
 			break
 		}
 		// A changed Charging Loop answer goes to the device with this response.
+		below := sess.State.CLBelowMin
 		cl = e.tag(cfg, e.pair(sess.State, cfg, false))
+		e.belowMin(device, below, sess.State)
 		// State first, then the answer: a crash after publishing must not lose
 		// the step the EV already saw. The step's feed events are saved with
 		// the state, in one step.
@@ -490,6 +493,9 @@ func (e *engine) onUp(_ mqtt.Client, m mqtt.Message) {
 	if res.Close && sess.State.Protocol == exi.NamespaceDIN {
 		e.afterSoC(ctx, device, sess.ID)
 	}
+	if !e.dev.CacheEnabled && (res.RequestType == "ChargingStatusReq" || res.RequestType == "AC_ChargeLoopReq") {
+		e.notDrawing(ctx, device, sess.State) // no cache: every loop request comes here, no samples
+	}
 	log.Info("exchange", "req", res.RequestType, "res", res.ResponseType,
 		"phase", sess.State.Phase, "srv_us", down.TSrvTx-tSrvRx, "cl", cl != nil)
 }
@@ -550,6 +556,7 @@ func (e *engine) onCP(_ mqtt.Client, m mqtt.Message) {
 	e.emit(ctx, events.Event{Type: events.CPChanged, Device: device, SessionID: sid, Time: at, Plug: st.Plug,
 		Data: cpData(st)})
 	e.watchStop(device, st)
+	e.stationPWM(ctx, device, st)
 	if st.Mode == "basic" && st.Out == "X1" {
 		// a pause in basic mode reached the CP (PWM off towards the EV)
 		if cfg := e.stationConfig(ctx, device); cfg.CommandID != 0 {
@@ -697,6 +704,7 @@ func (e *engine) onTelemetry(_ mqtt.Client, m mqtt.Message) {
 	if _, err := e.st.Power(ctx, device, sid, ord, recvAt(m), t.Plug, t.PTotal, t.EWh); err != nil {
 		e.log.Warn("power event", "device", device, "err", err)
 	}
+	e.notePower(device, t.PTotal)
 	e.meterPair(ctx, device, false) // ISO 15118-20 MeterInfo: the new energy into the pair
 }
 
@@ -820,6 +828,13 @@ func (e *engine) stationConfigStored(ctx context.Context, device string) secc.Co
 // change of a limit or a configuration goes through refresh() (NOTIFY limits /
 // config, limit expiry), so a cached value is never older than the last change.
 func (e *engine) stationDefaults(ctx context.Context, cfg secc.Config, device string) secc.Config {
+	// what the device reported: its rating and phases (a device with its own
+	// controller) before the rules, the station's PWM in this plug-in
+	if f, err := e.db.DeviceFacts(ctx, device); err != nil {
+		e.log.Warn("device facts", "device", device, "err", err)
+	} else {
+		cfg = applyFacts(cfg, f)
+	}
 	cfg = applyRules(cfg, e.deviceRules(ctx, device)) // business rules: rating, installation, phases, phases_auto, notify delay
 	if both, err := e.db.PhasesBoth(ctx, device); err != nil {
 		e.log.Warn("phases fallback", "device", device, "err", err)
@@ -1075,6 +1090,10 @@ func (e *engine) refresh(device, why string) {
 	tm.mark("power")
 	if why != "catch-up" { // a catch-up re-sends, nothing changed
 		e.feedLater(e.limitEvent(device, cfg, why)) // off the send path
+		if ev, ok := cappedEvent(device, cfg); ok {
+			mLimitCapped.Inc()
+			e.feedLater(ev)
+		}
 	}
 	var o store.OpenSession
 	var cl *tunnel.CachePair
@@ -1088,9 +1107,11 @@ func (e *engine) refresh(device, why string) {
 			return
 		}
 		o = open[0]
+		below := o.State.CLBelowMin
 		if cl = e.tag(cfg, e.pair(o.State, cfg, why == whyResend)); cl == nil {
 			return
 		}
+		e.belowMin(device, below, o.State)
 		tm.mark("pair")
 		err = e.st.Save(ctx, &o.Session)
 		tm.mark("save")
@@ -1110,6 +1131,9 @@ func (e *engine) refresh(device, why string) {
 		data["evse_max_current_a"] = o.State.CLMaxCurrent.Float()
 		if o.State.CLRaised {
 			data["raised_to_ev_min"] = true // the limit was below the EV's minimum
+		}
+		if o.State.CLBelowMin != nil {
+			data["below_ev_min_a"] = *o.State.CLBelowMin // allowed, below the EV's minimum: 0 given
 		}
 	}
 	kind := "command.applied"
@@ -1147,7 +1171,7 @@ func (e *engine) onAck(_ mqtt.Client, m mqtt.Message) {
 	// reaction time = arrival of the ack - sending of the command, both on the
 	// server's clock (ADR-003); onAck runs in the MQTT callback, so this is
 	// the arrival, not a queue
-	e.confirm(context.Background(), device, "", a.CommandID, via, a.Result, recvAt(m), a.Plug)
+	e.confirmApplied(device, a.CommandID, via, a.Result, recvAt(m), a.Plug, a.AppliedA)
 }
 
 // confirm: queues a device confirmation for ackWriter. Confirmations are
@@ -1155,11 +1179,17 @@ func (e *engine) onAck(_ mqtt.Client, m mqtt.Message) {
 // batches, and the reaction time comes from the device's clock, so writing
 // them a little later changes no figure.
 func (e *engine) confirm(_ context.Context, device, _ string, commandID int64, via, result string, at time.Time, plug string) {
+	e.confirmApplied(device, commandID, via, result, at, plug, nil)
+}
+
+// confirmApplied: confirm with the current the device applied (power ack
+// applied_a), nil when it did not say.
+func (e *engine) confirmApplied(device string, commandID int64, via, result string, at time.Time, plug string, appliedA *float64) {
 	applied := result == "installed" || result == "applied"
 	if !applied && result != "held" {
 		return // stale, rejected, cleared
 	}
-	a := store.Ack{CommandID: commandID, Device: device, Via: via, Applied: applied, At: at, Plug: plug}
+	a := store.Ack{CommandID: commandID, Device: device, Via: via, Applied: applied, At: at, Plug: plug, AppliedA: appliedA}
 	select {
 	case e.acks <- a:
 	default: // full: write this one now
@@ -1236,6 +1266,9 @@ func (e *engine) limitEvent(device string, cfg secc.Config, why string) events.E
 	}
 	if cfg.ProfID != 0 && cfg.CommandID == 0 {
 		d["source"], d["profile_id"] = "profile", cfg.ProfID
+	}
+	if cfg.StationA != nil {
+		d["station_a"] = *cfg.StationA // the station's own PWM (cp station.max_a)
 	}
 	if cfg.CommandID != 0 {
 		d["source"], d["command_id"], d["requested_a"] = cfg.LimitSource, cfg.CommandID, cfg.LimitA
@@ -1326,6 +1359,11 @@ func (e *engine) onStatus(c mqtt.Client, m mqtt.Message) {
 		return
 	}
 	e.publishConfig(ctx, device)
+	if changed, err := e.db.SetRating(ctx, device, st.RatedA, st.Phases); err != nil {
+		e.log.Warn("device rating", "device", device, "err", err)
+	} else if changed {
+		e.dropStation(device) // the ceiling changed: read it again (the power below, the pair after)
+	}
 	e.publishPower(ctx, device)
 
 	open, err := e.st.Open(ctx, device)

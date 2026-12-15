@@ -309,3 +309,29 @@ def test_feed_filters(client, keys):
     assert r["events"] and all(e["type"] == "limit.confirmed" for e in r["events"])
     assert cur is not None
     assert client.get("/v1/events", params={"cursor": 0}).status_code == 401
+
+
+def test_station_ceiling(client, keys):
+    """ADR-006: the device's rating lowers the static ceiling (a limit above it: 422); the
+    station's own PWM varies, so a limit above it is accepted and the device shows what holds;
+    applied_a from the device's power ack."""
+    key = keys["t-control"]
+    dev = "dev-test-ceiling"
+    with db.connect() as conn:
+        conn.execute("INSERT INTO devices (device_id, rated_a, device_phases, station_max_a) "
+                      "VALUES (%s, 20, 1, 13.2) ON CONFLICT (device_id) DO UPDATE SET rated_a = 20, device_phases = 1, "
+                     "station_max_a = 13.2", (dev,))
+    assert client.post(f"/v1/devices/{dev}/limit", headers=h(key),
+                       json={"limit_a": 25, "duration_s": 60}).status_code == 422  # above rated_a
+    r = client.post(f"/v1/devices/{dev}/limit", headers=h(key), json={"limit_a": 16, "duration_s": 60})
+    assert r.status_code == 202, r.text  # above the station's PWM: accepted, held to it
+    with db.connect() as conn:
+        conn.execute("UPDATE limits SET applied_a = 13.2 WHERE command_id = %s", (r.json()["command_id"],))
+    d = client.get(f"/v1/devices/{dev}", headers=h(key)).json()
+    assert d["station_max_a"] == 20 and d["rated_a"] == 20 and d["phases"] == 1
+    assert d["station_pwm_a"] == 13.2 and d["ceiling_a"] == 13.2 and d["ceiling_source"] == "station_pwm"
+    assert d["limit"]["limit_a"] == 16 and d["limit"]["applied_a"] == 13.2
+    with db.connect() as conn:
+        conn.execute("UPDATE devices SET station_max_a = NULL WHERE device_id = %s", (dev,))
+    d = client.get(f"/v1/devices/{dev}", headers=h(key)).json()
+    assert d["ceiling_a"] == 20 and d["ceiling_source"] == "rated_a" and d["station_pwm_a"] is None

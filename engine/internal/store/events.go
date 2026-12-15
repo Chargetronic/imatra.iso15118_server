@@ -254,6 +254,7 @@ type Ack struct {
 	Applied   bool      // installed / applied; false: held (the device has it)
 	At        time.Time // when its ack reached the server (ADR-003)
 	Plug      string    // plug-in id the device was in
+	AppliedA  *float64  // power: the current the device actually applied
 }
 
 // Confirmed: the first confirmation of a command (rule 4 of ADR-001).
@@ -285,6 +286,26 @@ func (s *Store) AckCommands(ctx context.Context, acks []Ack) ([]Confirmed, error
 				FROM (SELECT DISTINCT ON (c) c, d, t FROM unnest($1::bigint[], $2::text[], $3::timestamptz[]) AS x(c, d, t)
 				      ORDER BY c, t) u
 				WHERE l.command_id = u.c AND l.device_id = u.d`, pq.Array(hc), pq.Array(hd), pq.Array(ht))
+			return err
+		}); err != nil {
+			return nil, err
+		}
+	}
+	var pc []int64
+	var pd []string
+	var pa []float64
+	for _, a := range acks {
+		if a.AppliedA != nil {
+			pc, pd, pa = append(pc, a.CommandID), append(pd, a.Device), append(pa, *a.AppliedA)
+		}
+	}
+	if len(pc) > 0 { // the newest report of each command wins (acks come in order per device)
+		if err := retryDeadlock(func() error {
+			_, err := s.db.ExecContext(ctx, `
+				UPDATE limits l SET applied_a = u.a
+				FROM (SELECT DISTINCT ON (c) c, d, a FROM unnest($1::bigint[], $2::text[], $3::float8[]) WITH ORDINALITY AS x(c, d, a, n)
+				      ORDER BY c, n DESC) u
+				WHERE l.command_id = u.c AND l.device_id = u.d`, pq.Array(pc), pq.Array(pd), pq.Array(pa))
 			return err
 		}); err != nil {
 			return nil, err

@@ -76,6 +76,10 @@ answer.
   vehicle's limits (a value below the vehicle's minimum is raised to it,
   0 pauses charging); which phases to use is the operator's choice too
   (`number_phases` in a profile), or the rule `phases_auto`.
+  The station's own PWM can hold the vehicle below the operator's limit
+  (the station decides what its wiring carries): such a limit is accepted
+  and held to the station's current, the feed gets `limit.capped`, and
+  `/v1/devices/{id}` shows what holds now (`ceiling_a`, `ceiling_source`).
 
 ## 5. Data and privacy
 

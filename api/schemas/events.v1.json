@@ -46,7 +46,10 @@
     "system.registry_mismatch",
     "device.supply_window",
     "phases.rejected",
-    "pause.unsupported"
+    "pause.unsupported",
+    "limit.capped",
+    "limit.below_ev_min",
+    "ev.not_drawing"
    ]
   },
   "schema_ver": {
@@ -1048,6 +1051,111 @@
       "required": [
        "command_id",
        "held_a"
+      ],
+      "additionalProperties": true
+     }
+    }
+   }
+  },
+  {
+   "if": {
+    "properties": {
+     "type": {
+      "const": "limit.capped"
+     }
+    }
+   },
+   "then": {
+    "properties": {
+     "data": {
+      "type": "object",
+      "description": "the station's own PWM (or the device rating) holds the EV below the limit of the operator, the profiles or the station settings: what the EV gets (applied_a) and what was asked (requested_a), amps per phase. Emitted with the limit change that caused it.",
+      "properties": {
+       "requested_a": {
+        "type": "number"
+       },
+       "applied_a": {
+        "type": "number"
+       },
+       "source": {
+        "type": "string",
+        "enum": [
+         "station_pwm"
+        ]
+       },
+       "command_id": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "requested_a",
+       "applied_a",
+       "source"
+      ],
+      "additionalProperties": true
+     }
+    }
+   }
+  },
+  {
+   "if": {
+    "properties": {
+     "type": {
+      "const": "limit.below_ev_min"
+     }
+    }
+   },
+   "then": {
+    "properties": {
+     "data": {
+      "type": "object",
+      "description": "what the station allows (its ceiling, its own PWM) is below the minimum the EV declared (ISO 15118-2 EVMinCurrent, ISO 15118-20 EVMinimumChargePower): the EV is given 0, a pause of the server's, until more is allowed (then a new loop answer at once). A limit of the operator below the minimum is raised to it and does not cause this. Once when it starts.",
+      "properties": {
+       "allowed_a": {
+        "type": "number"
+       },
+       "ev_min_a": {
+        "type": "number"
+       },
+       "ev_min_w": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "allowed_a"
+      ],
+      "additionalProperties": true
+     }
+    }
+   }
+  },
+  {
+   "if": {
+    "properties": {
+     "type": {
+      "const": "ev.not_drawing"
+     }
+    }
+   },
+   "then": {
+    "properties": {
+     "data": {
+      "type": "object",
+      "description": "an EV in its Charging Loop, allowed a current above 0 and not below its declared minimum, takes none (the device's power below EV_NOT_DRAWING_W, 100 W, for EV_NOT_DRAWING_S, 60 s). The EV does not say why (full battery, its own schedule, a minimum higher than declared). Once until it draws again.",
+      "properties": {
+       "since": {
+        "type": "string",
+        "format": "date-time"
+       },
+       "allowed_a": {
+        "type": "number"
+       },
+       "ev_min_a": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "since"
       ],
       "additionalProperties": true
      }

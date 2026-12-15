@@ -134,6 +134,21 @@ func (cfg Config) powerW(currentA float64) float64 {
 // can take (Dynamic: the EV follows the target).
 func targetPowerW(st *State, cfg Config) float64 {
 	p := cfg.powerW(cfg.effectiveCurrent())
+	// below the minimum the EV declared: raised to it within what the
+	// station carries (its ceiling, its PWM; decision 28.11.2026); if even
+	// that is below it, 0, a pause of the server's (as CurrentForEV, -2)
+	st.CLBelowMin = nil
+	if m := st.EV.EVMinPowerW; m != nil && *m > 0 && p > 0 && p < *m-1 {
+		phys := cfg.MaxCurrentA
+		if cfg.StationA != nil && *cfg.StationA < phys {
+			phys = *cfg.StationA
+		}
+		if cfg.powerW(phys) < *m-1 {
+			st.CLBelowMin = fptr(math.Min(p, cfg.powerW(phys)) / (cfg.NominalVoltageV * float64(cfg.phases20())))
+			return 0
+		}
+		p = *m
+	}
 	if st.EV.EVMaxPowerW != nil && *st.EV.EVMaxPowerW > 0 && *st.EV.EVMaxPowerW < p {
 		p = *st.EV.EVMaxPowerW
 	}
