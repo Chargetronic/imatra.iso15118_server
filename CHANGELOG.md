@@ -11,6 +11,15 @@ Changes to a contract (device protocol, registry and rules, database schema,
 
 ### Added
 
+- ISO 15118-20: the EVPowerProfile of PowerDeliveryReq is checked against the
+  offered schedule in Scheduled mode (V2G20-478, -1559): an entry above the
+  schedule's power (per phase when the EV gives power per phase) or power
+  outside its time span gets FAILED_EVPowerProfileInvalid; 5 s of clock skew
+  are accepted. Dynamic profiles stay informative (V2G20-1070). As EVerest
+  #3060.
+- **contract** Event feed: `charging.stopped` with `standby` when an
+  ISO 15118-20 EV goes to Standby, `charging.started` with `standby_exit` when
+  it leaves it.
 - **contract** Device protocol: `ctrl` `cred_check` with `binding_ver`. The
   engine sends it when it applies a registry message for a device, so a
   device connected to this deployment asks the service layer for its
@@ -38,6 +47,15 @@ Changes to a contract (device protocol, registry and rules, database schema,
   minimum power is now raised to it). Event `ev.not_drawing` (metric
   `engine_ev_not_drawing_total`; `EV_NOT_DRAWING_S`, `EV_NOT_DRAWING_W`): an
   EV in its loop allowed a current takes none.
+
+### Fixed
+
+- ISO 15118-20: PowerDelivery(Start) after PowerDelivery(Standby) was
+  answered FAILED_SequenceError; it now takes the EV out of Standby
+  (V2G20-1393).
+- ISO 15118-20: an EV that ends the session with SessionStop while being
+  authorized is reported as a failed digital session (`v2g.ended` with
+  `failed`), as EVerest #3070.
 
 ## [0.2.0-preview.1] - 2026-12-03
 

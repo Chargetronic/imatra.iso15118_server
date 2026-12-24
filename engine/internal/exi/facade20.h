@@ -24,6 +24,11 @@ typedef struct {
     int8_t exponent;
 } sp_rat;
 
+typedef struct {
+    uint32_t duration;  // s
+    sp_rat power;       // W
+} sp20_power_entry;
+
 enum sp20_kind {
     SP20_UNKNOWN = 0,
     SP20_SESSION_SETUP = 1,
@@ -85,6 +90,19 @@ typedef struct {
     int has_power_profile;
     int profile_mode;  // SP20_MODE_*
     uint32_t selected_schedule_tuple_id;
+    // EVPowerProfile, summed up for the check against the offered schedule
+    // (V2G20-478, -1559): TimeAnchor (microseconds, SECC time), the time span
+    // of the entries with power above 0 (seconds from the anchor; to 0: none)
+    // and the highest power: of the totals, or, when an entry is given per
+    // phase (Power_L2/_L3), of any phase. Encode (EV side): n_entries entries
+    // at time_anchor; 0 entries: one of an hour at 11 kW.
+    uint64_t profile_anchor;
+    uint64_t profile_power_from_s, profile_power_to_s;
+    double profile_max_w;
+    int profile_per_phase;
+    double profile_max_phase_w;
+    int n_profile_entries;
+    sp20_power_entry profile_entries[24];
 
     // SessionStopReq: 0 Pause, 1 Terminate, 2 ServiceRenegotiation
     int charging_session;
@@ -109,11 +127,6 @@ typedef struct {
     int has_battery_capacity;
     sp_rat battery_capacity;  // Wh
 } sp20_req;
-
-typedef struct {
-    uint32_t duration;  // s
-    sp_rat power;       // W
-} sp20_power_entry;
 
 typedef struct {
     uint16_t id;

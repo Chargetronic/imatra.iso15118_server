@@ -293,7 +293,7 @@ func step20(st *State, cfg Config, env Env, q *exi.Request20) (*exi.Response20, 
 		res.ControlMode = st.ControlMode
 		res.EVSEProcessing = 0 // Finished
 		if p, scheduled := schedule20(res, cfg, st); scheduled {
-			st.SchedPowerW = p
+			st.SchedPowerW, st.SchedAnchorUS = p, res.TimeAnchor
 		}
 		st.Phase = PhasePowerDelivery
 		events = append(events, Event{Type: "session.ev_data", Data: st.EV})
@@ -304,16 +304,26 @@ func step20(st *State, cfg Config, env Env, q *exi.Request20) (*exi.Response20, 
 		}
 		switch *q.ChargeProgress {
 		case exi.Progress20Start:
-			if st.Phase == PhaseCharging {
+			// From Standby the EV starts drawing again with Start
+			// (V2G20-1393); otherwise Start while charging is out of sequence.
+			if st.Phase == PhaseCharging && !st.Standby {
 				return fail(exi.RC20FailedSequenceError, "PowerDelivery(Start) while charging")
 			}
 			if st.ControlMode == exi.ModeScheduled && (q.SelectedScheduleTuple == nil || *q.SelectedScheduleTuple != scheduleTupleID) {
 				return fail(exi.RC20FailedScheduleSelectionInvalid, "schedule tuple not offered")
 			}
+			if reason := profileInvalid20(q, cfg, st, st.SchedPowerW, st.SchedAnchorUS); reason != "" {
+				return fail(exi.RC20FailedEVPowerProfileInvalid, reason)
+			}
+			if st.Standby {
+				st.Standby = false
+				events = append(events, Event{Type: "charging.started", Data: map[string]any{"standby_exit": true}})
+			} else {
+				events = append(events, Event{Type: "charging.started"})
+			}
 			st.Phase = PhaseCharging
-			events = append(events, Event{Type: "charging.started"})
 		case exi.Progress20Stop:
-			st.Phase = PhaseStopped
+			st.Phase, st.Standby = PhaseStopped, false
 			events = append(events, Event{Type: "charging.stopped"})
 		case exi.Progress20Standby:
 			// The EV stops drawing current and keeps the loop: the next
@@ -321,7 +331,10 @@ func step20(st *State, cfg Config, env Env, q *exi.Request20) (*exi.Response20, 
 			if st.Phase != PhaseCharging && st.Phase != PhasePowerDelivery {
 				return fail(exi.RC20FailedSequenceError, "Standby outside the charge loop")
 			}
-			st.Phase = PhaseCharging
+			if st.Phase == PhaseCharging && !st.Standby {
+				events = append(events, Event{Type: "charging.stopped", Data: map[string]any{"standby": true}})
+			}
+			st.Phase, st.Standby = PhaseCharging, true
 		case exi.Progress20ScheduleRenegotiation:
 			// Renegotiation runs on the side stream 0x8101, not on the main
 			// stream (V2G20-1045, -2018).
@@ -336,14 +349,25 @@ func step20(st *State, cfg Config, env Env, q *exi.Request20) (*exi.Response20, 
 		}
 
 	case exi.K20SessionStop:
+		// An EV that gives up while being authorized ends with a regular
+		// SessionStop: reported as a failed digital session, so the device
+		// and the operator see the authorization failed (as EVerest #3070).
+		// In service and parameter negotiation it is a regular end.
+		before := st.Phase
 		switch {
+		case before == Phase20AuthSetup || before == Phase20Authorization:
+			st.EndReason = "EV stopped during authorization"
 		case q.ChargingSession != nil && *q.ChargingSession == exi.Session20Pause:
 			st.EndReason = "paused by EV"
 		default:
 			st.EndReason = "terminated by EV"
 		}
-		st.Phase = PhaseEnded
-		events = append(events, Event{Type: "session.ended", Data: map[string]any{"reason": st.EndReason}})
+		st.Phase, st.Standby = PhaseEnded, false
+		if before == Phase20AuthSetup || before == Phase20Authorization {
+			events = append(events, Event{Type: "session.failed", Data: map[string]any{"reason": st.EndReason, "request": q.Type}})
+		} else {
+			events = append(events, Event{Type: "session.ended", Data: map[string]any{"reason": st.EndReason}})
+		}
 	}
 	fill20(res, cfg, st)
 	return res, events
@@ -456,6 +480,36 @@ func schedule20(res *exi.Response20, cfg Config, st *State) (float64, bool) {
 	return p, true
 }
 
+// profileSkewUS: how far an entry of the EV's power profile may reach out of
+// the offered schedule, for the EV's clock (as EVerest: 5 s).
+const profileSkewUS = 5_000_000
+
+// profileInvalid20 checks the EV's power profile of a PowerDeliveryReq
+// against the schedule offered (Scheduled mode only; a Dynamic profile is
+// informative, V2G20-1070): no entry above the schedule's power (per phase
+// when the EV gives power per phase) and no power outside the schedule's
+// time span (V2G20-478, -1559, -1811). The schedule is one entry of a day at
+// powerW from anchorUS. "" when the profile is acceptable.
+func profileInvalid20(q *exi.Request20, cfg Config, st *State, powerW float64, anchorUS uint64) string {
+	if st.ControlMode != exi.ModeScheduled || q.ProfileMode != exi.ModeScheduled || q.ProfilePowerToS == 0 {
+		return ""
+	}
+	tol := powerW*0.001 + 1
+	if q.ProfileMaxW > powerW+tol {
+		return fmt.Sprintf("EV power profile above the schedule (%.0f W > %.0f W)", q.ProfileMaxW, powerW)
+	}
+	if perPhase := powerW / float64(cfg.phases20()); q.ProfilePerPhase && q.ProfileMaxPhaseW > perPhase+tol {
+		return fmt.Sprintf("EV power profile above the schedule per phase (%.0f W > %.0f W)", q.ProfileMaxPhaseW, perPhase)
+	}
+	from := q.ProfileAnchor + q.ProfilePowerFromS*1_000_000
+	to := q.ProfileAnchor + q.ProfilePowerToS*1_000_000
+	end := anchorUS + 86400*1_000_000
+	if from+profileSkewUS < anchorUS || to > end+profileSkewUS {
+		return "EV power profile outside the schedule's time span"
+	}
+	return ""
+}
+
 func allZero(b []byte) bool {
 	for _, x := range b {
 		if x != 0 {
@@ -513,6 +567,7 @@ func stepReneg20(st *State, cfg Config, env Env, payload []byte) (*Result, error
 		ev20Needs(&st.EV, q)
 		res.ControlMode = st.ControlMode
 		st.RenegPowerW, _ = schedule20(res, cfg, st)
+		st.RenegAnchorUS = res.TimeAnchor
 		st.Reneg = "delivery"
 		events = append(events, Event{Type: "session.ev_data", Data: st.EV})
 	case q.Kind == exi.K20PowerDelivery:
@@ -523,7 +578,11 @@ func stepReneg20(st *State, cfg Config, env Env, payload []byte) (*Result, error
 			fail(exi.RC20FailedScheduleSelectionInvalid, "schedule tuple not offered")
 			break
 		}
-		st.SchedPowerW, st.Reneg = st.RenegPowerW, ""
+		if reason := profileInvalid20(q, cfg, st, st.RenegPowerW, st.RenegAnchorUS); reason != "" {
+			fail(exi.RC20FailedEVPowerProfileInvalid, reason)
+			break
+		}
+		st.SchedPowerW, st.SchedAnchorUS, st.Reneg = st.RenegPowerW, st.RenegAnchorUS, ""
 		events = append(events, Event{Type: "schedule.renegotiated", Data: map[string]any{"power_w": st.SchedPowerW}})
 	}
 	fill20(res, cfg, st)

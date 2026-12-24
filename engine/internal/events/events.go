@@ -128,10 +128,15 @@ func FromStep(device, sessionID string, st *secc.State, evs []secc.Event, now ti
 			add(V2GStarted, d)
 		case "session.ev_data":
 			add(EVParameters, evParameters(st))
-		case "charging.started":
-			add(ChargingStarted, map[string]any{})
-		case "charging.stopped":
-			add(ChargingStopped, map[string]any{})
+		case "charging.started", "charging.stopped":
+			// ISO 15118-20 Standby: standby / standby_exit (24.12.2026)
+			d := map[string]any{}
+			if p, ok := ev.Data.(map[string]any); ok {
+				for k, v := range p {
+					d[k] = v
+				}
+			}
+			add(ev.Type, d)
 		case "session.ended":
 			add(V2GEnded, map[string]any{"reason": st.EndReason})
 		case "session.failed":
