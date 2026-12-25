@@ -593,3 +593,55 @@ func TestISO20StopDuringAuthorization(t *testing.T) {
 		t.Fatalf("stop in authorization: %q %+v", e.st.EndReason, e.last.Events)
 	}
 }
+
+// One phase from the profile (number_phases 1) on a three-phase station: the
+// -20 session is offered single-phase parameter sets at ServiceDetail and
+// counts one phase in its powers, the loop and the cache pair (ADR-006).
+func TestISO20OnePhaseFromProfile(t *testing.T) {
+	c := cfg20
+	c.ProfPhases = 1
+	e := newEV20(t, "TLSv1.3", c)
+	e.handshake()
+	r := e.send(&exi.Request20{Kind: exi.K20SessionSetup, EVCCID: "WVWZZZE1ZMP012345"})
+	e.sid = r.SessionID
+	ok(t, e.send(&exi.Request20{Kind: exi.K20AuthorizationSetup}))
+	ok(t, e.send(&exi.Request20{Kind: exi.K20Authorization, SelectedAuthorization: ptrTo(0)}))
+	ok(t, e.send(&exi.Request20{Kind: exi.K20ServiceDiscovery}))
+	r = e.send(&exi.Request20{Kind: exi.K20ServiceDetail, ServiceID: ptrTo(uint16(exi.ServiceAC))})
+	ok(t, r)
+	set := uint16(0)
+	for _, p := range r.ParamSets {
+		if p.Connector != 1 {
+			t.Fatalf("parameter set %+v: want the single-phase connector", p)
+		}
+		if p.ControlMode == exi.ModeDynamic {
+			set = p.ID
+		}
+	}
+	if e.st.OfferedPhases != 1 {
+		t.Fatalf("offered phases %d", e.st.OfferedPhases)
+	}
+	ok(t, e.send(&exi.Request20{Kind: exi.K20ServiceSelection, SelectedServiceID: ptrTo(uint16(exi.ServiceAC)),
+		SelectedParameterSetID: &set}))
+	r = e.send(&exi.Request20{Kind: exi.K20ACChargeParamDisc, MaxPower: &exi.Rat{Value: 7360}, MinPower: &exi.Rat{Value: 1380}})
+	ok(t, r)
+	if r.EVSEMaxPower.Float() != 16*230 {
+		t.Fatalf("EVSE max power %v, want one phase", r.EVSEMaxPower.Float())
+	}
+	ok(t, e.send(&exi.Request20{Kind: exi.K20ScheduleExchange, MaxSupportingPoints: ptrTo(uint16(24)), ControlMode: exi.ModeDynamic,
+		TargetEnergy: &exi.Rat{Value: 20, Exponent: 3}, DepartureTime: ptrTo(uint32(8 * 3600)),
+		MaxEnergy: &exi.Rat{Value: 40, Exponent: 3}, MinEnergy: &exi.Rat{}}))
+	ok(t, e.send(&exi.Request20{Kind: exi.K20PowerDelivery, EVProcessing: ptrTo(0), ChargeProgress: ptrTo(exi.Progress20Start)}))
+	res := e.stepLoop(e.loop(exi.ModeDynamic, 40, 0))
+	if res.TargetPower == nil || res.TargetPower.Float() != 16*230 {
+		t.Fatalf("target power %v, want 16 A on one phase", res.TargetPower)
+	}
+	p, err := CachePairOf(e.st, c, e.now)
+	if err != nil || p == nil {
+		t.Fatalf("pair %v %v", p, err)
+	}
+	pr, err := exi.DecodeISO20Res(p.PT, p.Res)
+	if err != nil || pr.TargetPower == nil || pr.TargetPower.Float() != 16*230 {
+		t.Fatalf("pair's target power %v %v", pr.TargetPower, err)
+	}
+}
