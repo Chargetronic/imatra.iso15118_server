@@ -129,7 +129,11 @@ func ts20(st *State, env Env) uint64 {
 // or the rule phases_auto, ADR-006; as ServiceDiscovery in -2) charges on one
 // phase: the parameter sets, the powers and the schedule count one phase.
 func (cfg Config) for20(st *State) Config {
-	cfg.phasesNow = cfg.offerPhases()
+	if cfg.stationPhases == 0 { // the station's own config (not yet for20)
+		cfg.stationPhases = cfg.Phases
+		cfg.phasesNow = cfg.offerPhases()
+	}
+	cfg.Phases = cfg.stationPhases // again from the station's phases (ServiceDetail)
 	if st != nil && st.OfferedPhases == 1 && cfg.Phases == 3 {
 		cfg.Phases = 1
 	}
@@ -286,7 +290,9 @@ func step20(st *State, cfg Config, env Env, q *exi.Request20) (*exi.Response20, 
 		// The phases offered decide the EV's connector for the whole
 		// session, as ServiceDiscovery in -2: one phase on a three-phase
 		// station lowers the minimum and the maximum power.
-		st.OfferedPhases = cfg.offerPhases()
+		// cfg came through for20: phasesNow is the station's own choice
+		// (cfg.Phases may already be the session's single phase).
+		st.OfferedPhases = cfg.phasesNow
 		cfg = cfg.for20(st)
 		res.ParamSets = paramSets(cfg)
 		st.Phase = Phase20ServiceSelection

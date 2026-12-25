@@ -88,6 +88,9 @@ type Config struct {
 	// a -20 session's own phases are applied; differs from the session's
 	// when its phases changed (service renegotiation).
 	phasesNow int
+	// stationPhases (set by for20): Phases as configured, before a -20
+	// session's single phase replaced it.
+	stationPhases int
 	// NotifyMaxDelayS: NotificationMaxDelay of the notifications to the EV
 	// (rule notify_max_delay_s).
 	NotifyMaxDelayS int `json:"notify_max_delay_s,omitempty"`

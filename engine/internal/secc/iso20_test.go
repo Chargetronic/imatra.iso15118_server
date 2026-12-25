@@ -724,6 +724,20 @@ func TestISO20ServiceRenegotiationOnPhases(t *testing.T) {
 	if r := e.stepLoop(e.loop(exi.ModeDynamic, 42, 3680)); r.Notification != nil || r.TargetPower.Float() != 16*230 {
 		t.Fatalf("loop after the renegotiation: notification %v, target %v", r.Notification, r.TargetPower)
 	}
+
+	// and back to three phases: the one-phase session is offered three again
+	e.cfg.ProfPhases = 0
+	if r := e.stepLoop(e.loop(exi.ModeDynamic, 43, 3680)); r.Notification == nil || *r.Notification != exi.Notif20ServiceRenegotiation {
+		t.Fatalf("notification %v, want ServiceRenegotiation back to three phases", r.Notification)
+	}
+	ok(t, e.send(&exi.Request20{Kind: exi.K20PowerDelivery, EVProcessing: ptrTo(0), ChargeProgress: ptrTo(exi.Progress20Stop)}))
+	ok(t, e.send(&exi.Request20{Kind: exi.K20SessionStop, ChargingSession: ptrTo(exi.Session20ServiceRenegotiation)}))
+	ok(t, e.send(&exi.Request20{Kind: exi.K20ServiceDiscovery}))
+	r = e.send(&exi.Request20{Kind: exi.K20ServiceDetail, ServiceID: ptrTo(uint16(exi.ServiceAC))})
+	ok(t, r)
+	if r.ParamSets[0].Connector != 2 || e.st.OfferedPhases != 3 {
+		t.Fatalf("parameter sets %+v, offered %d: want three phases again", r.ParamSets, e.st.OfferedPhases)
+	}
 }
 
 // SessionStop(ServiceRenegotiation) during authorization ends the session
