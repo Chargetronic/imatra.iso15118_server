@@ -430,7 +430,12 @@
     "properties": {
      "data": {
       "type": "object",
-      "properties": {},
+      "properties": {
+       "standby_exit": {
+        "type": "boolean",
+        "description": "ISO 15118-20: the EV left Standby with PowerDelivery(Start) (24.12.2026)"
+       }
+      },
       "required": [],
       "additionalProperties": true
      }
@@ -449,7 +454,12 @@
     "properties": {
      "data": {
       "type": "object",
-      "properties": {},
+      "properties": {
+       "standby": {
+        "type": "boolean",
+        "description": "ISO 15118-20: the EV went to Standby (PowerDelivery(Standby)); the digital session goes on (24.12.2026)"
+       }
+      },
       "required": [],
       "additionalProperties": true
      }

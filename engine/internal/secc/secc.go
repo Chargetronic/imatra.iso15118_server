@@ -174,6 +174,14 @@ type State struct {
 	// schedule offered in it, in force after its PowerDelivery.
 	Reneg       string  `json:"reneg,omitempty"`
 	RenegPowerW float64 `json:"reneg_power_w,omitempty"`
+	// SchedAnchorUS, RenegAnchorUS: the TimeAnchor (microseconds of SECC
+	// time) of the schedule in force and of the one offered in a
+	// renegotiation; the EV's power profile is checked against it.
+	SchedAnchorUS uint64 `json:"sched_anchor_us,omitempty"`
+	RenegAnchorUS uint64 `json:"reneg_anchor_us,omitempty"`
+	// Standby: the EV paused drawing with PowerDelivery(Standby) and keeps
+	// the loop; PowerDelivery(Start) takes it out (V2G20-1393, -2193).
+	Standby bool `json:"standby,omitempty"`
 	// MeterRequested: the EV set MeterInfoRequested; every loop answer then
 	// carries MeterInfo (V2G20-1082) with MeterWh, the energy of this
 	// digital session from the device's readings (updated by the engine).

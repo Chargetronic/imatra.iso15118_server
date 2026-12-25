@@ -75,6 +75,15 @@ func EncodeISO20Req(q *Request20) ([]byte, uint16, error) {
 		if q.SelectedScheduleTuple != nil {
 			in.selected_schedule_tuple_id = C.uint32_t(*q.SelectedScheduleTuple)
 		}
+		in.profile_anchor = C.uint64_t(q.ProfileAnchor)
+		for i, pe := range q.Profile {
+			if i == len(in.profile_entries) {
+				break
+			}
+			in.profile_entries[i].duration = C.uint32_t(pe.DurationS)
+			in.profile_entries[i].power = ratTo(pe.Power)
+			in.n_profile_entries = C.int(i + 1)
+		}
 	}
 	if q.ChargingSession != nil {
 		in.charging_session = C.int(*q.ChargingSession)

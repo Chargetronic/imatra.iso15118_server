@@ -129,6 +129,21 @@ func (e *ev20) loop(mode int, soc int8, watts int16) []byte {
 // setup runs the session up to the first loop request in the given mode.
 func (e *ev20) setup(mode int) {
 	t := e.t
+	e.setupTo(mode)
+	pd := &exi.Request20{Kind: exi.K20PowerDelivery, EVProcessing: ptrTo(0), ChargeProgress: ptrTo(exi.Progress20Start)}
+	if mode == exi.ModeScheduled {
+		pd.ProfileMode, pd.SelectedScheduleTuple = exi.ModeScheduled, ptrTo(uint32(1))
+		pd.ProfileAnchor, pd.Profile = e.st.SchedAnchorUS, []exi.PowerEntry{{DurationS: 86400, Power: exi.MakeRat(11000)}}
+	}
+	ok(t, e.send(pd))
+	if e.st.Phase != PhaseCharging {
+		t.Fatalf("phase %s after PowerDelivery(Start)", e.st.Phase)
+	}
+}
+
+// setupTo runs the session up to ScheduleExchange (PowerDelivery is next).
+func (e *ev20) setupTo(mode int) {
+	t := e.t
 	if r := e.handshake(); e.st.Protocol != exi.NamespaceISO20AC || r.PT != exi.PayloadEXI {
 		t.Fatalf("handshake chose %q", e.st.Protocol)
 	}
@@ -182,14 +197,6 @@ func (e *ev20) setup(mode int) {
 	}
 	if e.st.EV.EAmountWh == nil || *e.st.EV.EAmountWh != 20_000 {
 		t.Fatalf("energy need %v", e.st.EV.EAmountWh)
-	}
-	pd := &exi.Request20{Kind: exi.K20PowerDelivery, EVProcessing: ptrTo(0), ChargeProgress: ptrTo(exi.Progress20Start)}
-	if mode == exi.ModeScheduled {
-		pd.ProfileMode, pd.SelectedScheduleTuple = exi.ModeScheduled, ptrTo(uint32(1))
-	}
-	ok(t, e.send(pd))
-	if e.st.Phase != PhaseCharging {
-		t.Fatalf("phase %s after PowerDelivery(Start)", e.st.Phase)
 	}
 }
 
@@ -351,8 +358,11 @@ func TestISO20ScheduledRenegotiation(t *testing.T) {
 	if se.Schedule[0].Power.Float() != 10*230*3 || se.TimeAnchor != se.TimeStamp || !se.PriceSchedule {
 		t.Fatalf("new schedule %+v anchor %d", se.Schedule, se.TimeAnchor)
 	}
+	// A profile above the new schedule is refused (V2G20-478)... checked
+	// in TestISO20PowerProfile; here the EV follows the new schedule.
 	ok(t, e.sendReneg(&exi.Request20{Kind: exi.K20PowerDelivery, EVProcessing: ptrTo(0), ChargeProgress: ptrTo(exi.Progress20ScheduleRenegotiation),
-		ProfileMode: exi.ModeScheduled, SelectedScheduleTuple: ptrTo(uint32(1))}))
+		ProfileMode: exi.ModeScheduled, SelectedScheduleTuple: ptrTo(uint32(1)),
+		ProfileAnchor: se.TimeAnchor, Profile: []exi.PowerEntry{{DurationS: 86400, Power: exi.MakeRat(6900)}}}))
 	if e.st.Phase != PhaseCharging || e.st.Reneg != "" || e.st.SchedPowerW != 10*230*3 {
 		t.Fatalf("after renegotiation: %s %q %v", e.st.Phase, e.st.Reneg, e.st.SchedPowerW)
 	}
@@ -475,5 +485,111 @@ func TestISO20Errors(t *testing.T) {
 	}
 	if d, _ := exi.DecodeISO20Res(res.PT, res.EXI); d.ResponseCode != exi.RC20FailedUnknownSession || !res.Close {
 		t.Fatalf("resume: %s close %v", d.ResponseName, res.Close)
+	}
+}
+
+// Standby: PowerDelivery(Standby) keeps the loop at no power; Start takes
+// the EV out of it (V2G20-1393, -2193), not a sequence error.
+func TestISO20Standby(t *testing.T) {
+	for _, mode := range []int{exi.ModeDynamic, exi.ModeScheduled} {
+		e := newEV20(t, "TLSv1.3", cfg20)
+		e.setup(mode)
+		ok(t, e.stepLoop(e.loop(mode, 30, 11_000)))
+		r := e.send(&exi.Request20{Kind: exi.K20PowerDelivery, EVProcessing: ptrTo(0), ChargeProgress: ptrTo(exi.Progress20Standby),
+			ProfileMode: mode, SelectedScheduleTuple: ptrTo(uint32(1)), Profile: []exi.PowerEntry{{DurationS: 60}}})
+		ok(t, r)
+		if !e.st.Standby || e.st.Phase != PhaseCharging || !hasEvent(e.last.Events, "charging.stopped", "standby") {
+			t.Fatalf("standby: %v %s %+v", e.st.Standby, e.st.Phase, e.last.Events)
+		}
+		ok(t, e.stepLoop(e.loop(mode, 30, 0)))
+		pd := &exi.Request20{Kind: exi.K20PowerDelivery, EVProcessing: ptrTo(0), ChargeProgress: ptrTo(exi.Progress20Start)}
+		if mode == exi.ModeScheduled {
+			pd.ProfileMode, pd.SelectedScheduleTuple = exi.ModeScheduled, ptrTo(uint32(1))
+			pd.ProfileAnchor, pd.Profile = e.st.SchedAnchorUS, []exi.PowerEntry{{DurationS: 3600, Power: exi.MakeRat(11000)}}
+		}
+		ok(t, e.send(pd))
+		if e.st.Standby || e.st.Phase != PhaseCharging || !hasEvent(e.last.Events, "charging.started", "standby_exit") {
+			t.Fatalf("standby exit: %v %s %+v", e.st.Standby, e.st.Phase, e.last.Events)
+		}
+		ok(t, e.stepLoop(e.loop(mode, 31, 11_000)))
+		// a second Start while charging stays a sequence error
+		r = e.send(pd)
+		if r.ResponseCode != exi.RC20FailedSequenceError {
+			t.Fatalf("Start while charging: %s", r.ResponseName)
+		}
+	}
+}
+
+func hasEvent(evs []Event, typ, flag string) bool {
+	for _, ev := range evs {
+		if ev.Type != typ {
+			continue
+		}
+		if flag == "" {
+			return true
+		}
+		if m, ok := ev.Data.(map[string]any); ok && m[flag] == true {
+			return true
+		}
+	}
+	return false
+}
+
+// The EV's power profile against the offered schedule (Scheduled mode):
+// above its power or outside its time span is FAILED_EVPowerProfileInvalid
+// (V2G20-478, -1559); 5 s of clock skew are accepted; Dynamic is not checked.
+func TestISO20PowerProfile(t *testing.T) {
+	cases := []struct {
+		name    string
+		mode    int
+		shiftUS int64 // profile anchor - schedule anchor
+		profile []exi.PowerEntry
+		valid   bool
+	}{
+		{"at the schedule", exi.ModeScheduled, 0, []exi.PowerEntry{{DurationS: 86400, Power: exi.MakeRat(11040)}}, true},
+		{"above the schedule", exi.ModeScheduled, 0, []exi.PowerEntry{{DurationS: 600, Power: exi.MakeRat(15000)}}, false},
+		{"second entry above", exi.ModeScheduled, 0, []exi.PowerEntry{{DurationS: 600, Power: exi.MakeRat(7000)}, {DurationS: 600, Power: exi.MakeRat(12000)}}, false},
+		{"power after the end", exi.ModeScheduled, 0, []exi.PowerEntry{{DurationS: 86400 + 60, Power: exi.MakeRat(7000)}}, false},
+		{"zero after the end", exi.ModeScheduled, 0, []exi.PowerEntry{{DurationS: 86400, Power: exi.MakeRat(7000)}, {DurationS: 3600}}, true},
+		{"anchor 3 s early", exi.ModeScheduled, -3_000_000, []exi.PowerEntry{{DurationS: 3600, Power: exi.MakeRat(7000)}}, true},
+		{"anchor a minute early", exi.ModeScheduled, -60_000_000, []exi.PowerEntry{{DurationS: 3600, Power: exi.MakeRat(7000)}}, false},
+		{"end 3 s late", exi.ModeScheduled, 3_000_000, []exi.PowerEntry{{DurationS: 86400, Power: exi.MakeRat(7000)}}, true},
+		{"dynamic above", exi.ModeDynamic, 0, []exi.PowerEntry{{DurationS: 600, Power: exi.MakeRat(22000)}}, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEV20(t, "TLSv1.3", cfg20)
+			e.setupTo(c.mode)
+			anchor := e.st.SchedAnchorUS
+			if c.mode == exi.ModeDynamic {
+				anchor = uint64(e.now.UnixMicro())
+			}
+			pd := &exi.Request20{Kind: exi.K20PowerDelivery, EVProcessing: ptrTo(0), ChargeProgress: ptrTo(exi.Progress20Start),
+				ProfileMode: c.mode, ProfileAnchor: uint64(int64(anchor) + c.shiftUS), Profile: c.profile}
+			if c.mode == exi.ModeScheduled {
+				pd.SelectedScheduleTuple = ptrTo(uint32(1))
+			}
+			r := e.send(pd)
+			if valid := !exi.Failed20(r.ResponseCode); valid != c.valid {
+				t.Fatalf("%s: %s", c.name, r.ResponseName)
+			}
+			if !c.valid && (r.ResponseCode != exi.RC20FailedEVPowerProfileInvalid || !e.last.Close) {
+				t.Fatalf("%s: %s close %v", c.name, r.ResponseName, e.last.Close)
+			}
+		})
+	}
+}
+
+// An EV that ends the session while being authorized: a failed digital
+// session (as EVerest #3070); after the service negotiation: a regular end.
+func TestISO20StopDuringAuthorization(t *testing.T) {
+	e := newEV20(t, "TLSv1.3", cfg20)
+	e.handshake()
+	r := e.send(&exi.Request20{Kind: exi.K20SessionSetup, EVCCID: "WVWZZZE1ZMP012345"})
+	e.sid = r.SessionID
+	ok(t, e.send(&exi.Request20{Kind: exi.K20AuthorizationSetup}))
+	ok(t, e.send(&exi.Request20{Kind: exi.K20SessionStop, ChargingSession: ptrTo(exi.Session20Terminate)}))
+	if !hasEvent(e.last.Events, "session.failed", "") || e.st.EndReason != "EV stopped during authorization" {
+		t.Fatalf("stop in authorization: %q %+v", e.st.EndReason, e.last.Events)
 	}
 }

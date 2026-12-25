@@ -31,6 +31,13 @@ static void rat_c_to(struct iso20_RationalNumberType* r, sp_rat v) {
     r->Value = v.value;
     r->Exponent = v.exponent;
 }
+static double rat_f(const struct iso20_RationalNumberType* r) {
+    double v = r->Value;
+    for (int e = r->Exponent; e > 0; e--) v *= 10;
+    for (int e = r->Exponent; e < 0; e++) v /= 10;
+    return v;
+}
+
 static sp_rat rat_a(const struct iso20_ac_RationalNumberType* r) {
     sp_rat o = {r->Value, r->Exponent};
     return o;
@@ -176,6 +183,30 @@ int sp20_decode_req(int pt, const uint8_t* data, size_t len, sp20_req* o) {
                         r->EVPowerProfile.Scheduled_EVPPTControlMode.SelectedScheduleTupleID;
                 } else if (r->EVPowerProfile.Dynamic_EVPPTControlMode_isUsed) {
                     o->profile_mode = SP20_MODE_DYNAMIC;
+                }
+                o->profile_anchor = r->EVPowerProfile.TimeAnchor;
+                uint64_t t = 0;
+                int found = 0;
+                const uint16_t n = r->EVPowerProfile.EVPowerProfileEntries.EVPowerProfileEntry.arrayLen;
+                for (uint16_t i = 0; i < n; i++) {
+                    const struct iso20_PowerScheduleEntryType* e =
+                        &r->EVPowerProfile.EVPowerProfileEntries.EVPowerProfileEntry.array[i];
+                    double p = rat_f(&e->Power);
+                    double pp = p;
+                    if (e->Power_L2_isUsed || e->Power_L3_isUsed) {
+                        o->profile_per_phase = 1;
+                        if (e->Power_L2_isUsed && rat_f(&e->Power_L2) > pp) pp = rat_f(&e->Power_L2);
+                        if (e->Power_L3_isUsed && rat_f(&e->Power_L3) > pp) pp = rat_f(&e->Power_L3);
+                        if (pp > o->profile_max_phase_w) o->profile_max_phase_w = pp;
+                    } else if (p > o->profile_max_w) {
+                        o->profile_max_w = p;
+                    }
+                    if (pp > 0 && e->Duration > 0) {
+                        if (!found) o->profile_power_from_s = t;
+                        found = 1;
+                        o->profile_power_to_s = t + e->Duration;
+                    }
+                    t += e->Duration;
                 }
             }
             o->bpt = r->BPT_ChannelSelection_isUsed;
@@ -552,18 +583,28 @@ int sp20_encode_req(const sp20_req* in, uint8_t* out, size_t cap, size_t* out_le
             r->ChargeProgress = (iso20_chargeProgressType)in->charge_progress;
             if (in->has_power_profile) {
                 r->EVPowerProfile_isUsed = 1;
-                r->EVPowerProfile.TimeAnchor = in->timestamp;
+                r->EVPowerProfile.TimeAnchor = in->profile_anchor ? in->profile_anchor : in->timestamp;
                 if (in->profile_mode == SP20_MODE_SCHEDULED) {
                     r->EVPowerProfile.Scheduled_EVPPTControlMode_isUsed = 1;
                     r->EVPowerProfile.Scheduled_EVPPTControlMode.SelectedScheduleTupleID = in->selected_schedule_tuple_id;
                 } else {
                     r->EVPowerProfile.Dynamic_EVPPTControlMode_isUsed = 1;
                 }
-                struct iso20_PowerScheduleEntryType* e = &r->EVPowerProfile.EVPowerProfileEntries.EVPowerProfileEntry.array[0];
-                e->Duration = 3600;
-                e->Power.Value = 11;
-                e->Power.Exponent = 3;
-                r->EVPowerProfile.EVPowerProfileEntries.EVPowerProfileEntry.arrayLen = 1;
+                if (in->n_profile_entries > 0) {
+                    int n = in->n_profile_entries > 24 ? 24 : in->n_profile_entries;
+                    for (int i = 0; i < n; i++) {
+                        struct iso20_PowerScheduleEntryType* e = &r->EVPowerProfile.EVPowerProfileEntries.EVPowerProfileEntry.array[i];
+                        e->Duration = in->profile_entries[i].duration;
+                        rat_c_to(&e->Power, in->profile_entries[i].power);
+                    }
+                    r->EVPowerProfile.EVPowerProfileEntries.EVPowerProfileEntry.arrayLen = (uint16_t)n;
+                } else {
+                    struct iso20_PowerScheduleEntryType* e = &r->EVPowerProfile.EVPowerProfileEntries.EVPowerProfileEntry.array[0];
+                    e->Duration = 3600;
+                    e->Power.Value = 11;
+                    e->Power.Exponent = 3;
+                    r->EVPowerProfile.EVPowerProfileEntries.EVPowerProfileEntry.arrayLen = 1;
+                }
             }
             break;
         }

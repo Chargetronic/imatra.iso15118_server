@@ -111,6 +111,7 @@ const (
 	RC20OKOldSessionJoined             = 3
 	RC20WarnAuthorizationSelection     = 5
 	RC20Failed                         = 21
+	RC20FailedEVPowerProfileInvalid    = 24
 	RC20FailedNoEnergyTransferService  = 27
 	RC20FailedScheduleSelectionInvalid = 33
 	RC20FailedSequenceError            = 34
@@ -121,7 +122,7 @@ const (
 )
 
 var rc20Names = map[int]string{0: "OK", 2: "OK_NewSessionEstablished", 3: "OK_OldSessionJoined",
-	5: "WARNING_AuthorizationSelectionInvalid", 21: "FAILED", 27: "FAILED_NoEnergyTransferServiceSelected",
+	5: "WARNING_AuthorizationSelectionInvalid", 21: "FAILED", 24: "FAILED_EVPowerProfileInvalid", 27: "FAILED_NoEnergyTransferServiceSelected",
 	33: "FAILED_ScheduleSelectionInvalid", 34: "FAILED_SequenceError", 35: "FAILED_ServiceIDInvalid",
 	36: "FAILED_ServiceSelectionInvalid", 38: "FAILED_UnknownSession", 39: "FAILED_WrongChargeParameter"}
 
@@ -191,8 +192,17 @@ type Request20 struct {
 	ChargeProgress        *int    `json:"charge_progress,omitempty"`
 	ProfileMode           int     `json:"profile_mode,omitempty"`
 	SelectedScheduleTuple *uint32 `json:"selected_schedule_tuple_id,omitempty"`
-	ChargingSession       *int    `json:"charging_session,omitempty"`
-	TerminationCode       string  `json:"ev_termination_code,omitempty"`
+	// EVPowerProfile (PowerDeliveryReq), summed up: see facade20.h. Encode:
+	// Profile at ProfileAnchor (0: the header time stamp); none: an hour at 11 kW.
+	ProfileAnchor     uint64       `json:"profile_anchor,omitempty"`
+	ProfilePowerFromS uint64       `json:"profile_power_from_s,omitempty"`
+	ProfilePowerToS   uint64       `json:"profile_power_to_s,omitempty"` // 0: no entry with power
+	ProfileMaxW       float64      `json:"profile_max_w,omitempty"`
+	ProfilePerPhase   bool         `json:"profile_per_phase,omitempty"`
+	ProfileMaxPhaseW  float64      `json:"profile_max_phase_w,omitempty"`
+	Profile           []PowerEntry `json:"profile,omitempty"`
+	ChargingSession   *int         `json:"charging_session,omitempty"`
+	TerminationCode   string       `json:"ev_termination_code,omitempty"`
 
 	BPT          bool `json:"bpt,omitempty"`
 	MaxPower     *Rat `json:"ev_max_charge_power,omitempty"`
@@ -259,6 +269,10 @@ func DecodeISO20(pt uint16, data []byte) (*Request20, error) {
 			if q.ProfileMode == ModeScheduled {
 				q.SelectedScheduleTuple = ptr(uint32(r.selected_schedule_tuple_id))
 			}
+			q.ProfileAnchor = uint64(r.profile_anchor)
+			q.ProfilePowerFromS, q.ProfilePowerToS = uint64(r.profile_power_from_s), uint64(r.profile_power_to_s)
+			q.ProfileMaxW, q.ProfileMaxPhaseW = float64(r.profile_max_w), float64(r.profile_max_phase_w)
+			q.ProfilePerPhase = r.profile_per_phase != 0
 		}
 		q.BPT = r.bpt != 0
 	case K20SessionStop:
