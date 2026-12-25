@@ -434,6 +434,15 @@
        "standby_exit": {
         "type": "boolean",
         "description": "ISO 15118-20: the EV left Standby with PowerDelivery(Start) (24.12.2026)"
+       },
+       "service_renegotiation": {
+        "type": "boolean",
+        "description": "ISO 15118-20: charging starts again after a service renegotiation in the same session (the phases changed)"
+       },
+       "phases": {
+        "type": "integer",
+        "enum": [1, 3],
+        "description": "With service_renegotiation: the phases the EV now charges on"
        }
       },
       "required": [],
@@ -458,6 +467,10 @@
        "standby": {
         "type": "boolean",
         "description": "ISO 15118-20: the EV went to Standby (PowerDelivery(Standby)); the digital session goes on (24.12.2026)"
+       },
+       "service_renegotiation": {
+        "type": "boolean",
+        "description": "ISO 15118-20: the EV stopped to renegotiate the service (the station's phases changed); the digital session goes on"
        }
       },
       "required": [],

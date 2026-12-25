@@ -154,6 +154,7 @@ typedef struct {
     int n_services;
     uint16_t service_ids[4];
     int free_service[4];
+    int service_renegotiation_supported;
 
     // ServiceDetailRes
     uint16_t service_id;

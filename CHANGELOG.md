@@ -17,8 +17,17 @@ Changes to a contract (device protocol, registry and rules, database schema,
   it: single-phase parameter sets, and the powers, the loop and the cache
   pair count one phase. Before, -20 always offered the station's phases. An
   EV that leaves after ServiceDetail gets both modes for the rest of the
-  plug-in (`phases.rejected`), as in -2. A change during charging is not
-  done yet (the next session takes it).
+  plug-in (`phases.rejected`), as in -2.
+- ISO 15118-20: a phase change during charging (a new profile with other
+  `number_phases`, or the rule `phases_auto`) asks the EV for a service
+  renegotiation (EVSENotification ServiceRenegotiation in the loop answer
+  and the cache pair). The EV stops with PowerDelivery(Stop) and
+  SessionStop(ServiceRenegotiation), goes back to ServiceDiscovery in the
+  same session and is offered the new phases at ServiceDetail.
+  ServiceDiscoveryRes now says ServiceRenegotiationSupported. **contract**
+  (event types): `charging.stopped` and `charging.started` with
+  `service_renegotiation` (the start also with `phases`). ISO 15118-2 keeps
+  the change for the next session.
 
 - ISO 15118-20: the EVPowerProfile of PowerDeliveryReq is checked against the
   offered schedule in Scheduled mode (V2G20-478, -1559): an entry above the

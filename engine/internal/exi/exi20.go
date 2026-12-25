@@ -102,6 +102,7 @@ const (
 	Notif20ExitStandby           = 1
 	Notif20Terminate             = 2
 	Notif20ScheduleRenegotiation = 3
+	Notif20ServiceRenegotiation  = 4
 )
 
 // Response codes (iso20_responseCodeType, subset).
@@ -339,15 +340,18 @@ type Response20 struct {
 	ResponseCode int      `json:"-"`
 	ResponseName string   `json:"response_code"`
 
-	EVSEID         string       `json:"evse_id,omitempty"`
-	EVSEProcessing int          `json:"evse_processing,omitempty"`
-	Services       []uint16     `json:"energy_transfer_services,omitempty"`
-	ServiceID      uint16       `json:"service_id,omitempty"`
-	ParamSets      []ParamSet   `json:"parameter_sets,omitempty"`
-	ControlMode    int          `json:"control_mode,omitempty"`
-	ScheduleTuple  uint32       `json:"schedule_tuple_id,omitempty"`
-	TimeAnchor     uint64       `json:"time_anchor,omitempty"`
-	Schedule       []PowerEntry `json:"power_schedule,omitempty"`
+	EVSEID         string   `json:"evse_id,omitempty"`
+	EVSEProcessing int      `json:"evse_processing,omitempty"`
+	Services       []uint16 `json:"energy_transfer_services,omitempty"`
+	// ServiceRenegotiationSupported (ServiceDiscoveryRes): the SECC can go
+	// back to ServiceDiscovery within the session (service renegotiation).
+	ServiceRenegotiationSupported bool         `json:"service_renegotiation_supported,omitempty"`
+	ServiceID                     uint16       `json:"service_id,omitempty"`
+	ParamSets                     []ParamSet   `json:"parameter_sets,omitempty"`
+	ControlMode                   int          `json:"control_mode,omitempty"`
+	ScheduleTuple                 uint32       `json:"schedule_tuple_id,omitempty"`
+	TimeAnchor                    uint64       `json:"time_anchor,omitempty"`
+	Schedule                      []PowerEntry `json:"power_schedule,omitempty"`
 
 	Notification         *int   `json:"evse_notification,omitempty"` // nil: no EVSEStatus
 	NotificationMaxDelay uint16 `json:"notification_max_delay,omitempty"`
@@ -391,6 +395,9 @@ func fillRes20(s *Response20, in *C.sp20_res) {
 		in.service_ids[i] = C.uint16_t(sid)
 		in.free_service[i] = 1
 		in.n_services = C.int(i + 1)
+	}
+	if s.ServiceRenegotiationSupported {
+		in.service_renegotiation_supported = 1
 	}
 	in.service_id = C.uint16_t(s.ServiceID)
 	for i, p := range s.ParamSets {

@@ -17,8 +17,15 @@ package secc
 // Time stamps are microseconds of SECC time, rising with every message
 // (V2G20-1534, -1537). Out of this edition: Plug & Charge
 // (CertificateInstallation, PnC authorization, MeteringConfirmation), BPT
-// (V2G), DC, value-added services, service renegotiation, resuming a paused
-// session (a new one is set up instead, V2G20-2547).
+// (V2G), DC, value-added services, resuming a paused session (a new one is
+// set up instead, V2G20-2547).
+//
+// Service renegotiation: when the phases the station offers change while
+// the EV charges (a profile's number_phases, the rule phases_auto), the loop
+// answer carries EVSENotification ServiceRenegotiation; the EV stops with
+// PowerDelivery(Stop) and SessionStop(ServiceRenegotiation) and goes back to
+// ServiceDiscovery in the same session, where ServiceDetail offers the new
+// phases. Only the station asks for it here, but an EV may do the same.
 
 import (
 	"encoding/hex"
@@ -122,10 +129,18 @@ func ts20(st *State, env Env) uint64 {
 // or the rule phases_auto, ADR-006; as ServiceDiscovery in -2) charges on one
 // phase: the parameter sets, the powers and the schedule count one phase.
 func (cfg Config) for20(st *State) Config {
+	cfg.phasesNow = cfg.offerPhases()
 	if st != nil && st.OfferedPhases == 1 && cfg.Phases == 3 {
 		cfg.Phases = 1
 	}
 	return cfg
+}
+
+// phasesChanged20: the station would now offer other phases than those the
+// session charges on (a profile's number_phases or the rule phases_auto
+// changed); the EV is asked to renegotiate the service. cfg: from for20.
+func phasesChanged20(cfg Config, st *State) bool {
+	return st.OfferedPhases != 0 && cfg.phasesNow != 0 && cfg.phasesNow != st.OfferedPhases
 }
 
 // phases20: the station's phase count for the -20 power values.
@@ -260,6 +275,7 @@ func step20(st *State, cfg Config, env Env, q *exi.Request20) (*exi.Response20, 
 
 	case exi.K20ServiceDiscovery:
 		res.Services = []uint16{exi.ServiceAC}
+		res.ServiceRenegotiationSupported = true
 		st.Phase = Phase20ServiceDetail
 
 	case exi.K20ServiceDetail:
@@ -335,13 +351,21 @@ func step20(st *State, cfg Config, env Env, q *exi.Request20) (*exi.Response20, 
 			if st.Standby {
 				st.Standby = false
 				events = append(events, Event{Type: "charging.started", Data: map[string]any{"standby_exit": true}})
+			} else if st.ServiceReneg {
+				st.ServiceReneg = false
+				events = append(events, Event{Type: "charging.started",
+					Data: map[string]any{"service_renegotiation": true, "phases": cfg.phases20()}})
 			} else {
 				events = append(events, Event{Type: "charging.started"})
 			}
 			st.Phase = PhaseCharging
 		case exi.Progress20Stop:
 			st.Phase, st.Standby = PhaseStopped, false
-			events = append(events, Event{Type: "charging.stopped"})
+			if phasesChanged20(cfg, st) {
+				events = append(events, Event{Type: "charging.stopped", Data: map[string]any{"service_renegotiation": true}})
+			} else {
+				events = append(events, Event{Type: "charging.stopped"})
+			}
 		case exi.Progress20Standby:
 			// The EV stops drawing current and keeps the loop: the next
 			// request is AC_ChargeLoopReq (V2G20-1194, -2192).
@@ -371,6 +395,21 @@ func step20(st *State, cfg Config, env Env, q *exi.Request20) (*exi.Response20, 
 		// and the operator see the authorization failed (as EVerest #3070).
 		// In service and parameter negotiation it is a regular end.
 		before := st.Phase
+		if q.ChargingSession != nil && *q.ChargingSession == exi.Session20ServiceRenegotiation &&
+			before != Phase20AuthSetup && before != Phase20Authorization {
+			// Back to ServiceDiscovery in the same session: the service, the
+			// parameter set (the phases) and the schedule are agreed again.
+			if before == PhaseCharging {
+				events = append(events, Event{Type: "charging.stopped", Data: map[string]any{"service_renegotiation": true}})
+			}
+			st.Phase, st.Standby, st.Reneg, st.ServiceReneg = PhaseServiceDisc, false, "", true
+			// The loop's request keeps its prefix (same session): the pair
+			// sent with PowerDeliveryRes(Start) replaces the device's one,
+			// which still asks to renegotiate, before the next loop.
+			st.CLRes = ""
+			events = append(events, Event{Type: "session.service_renegotiation", Data: map[string]any{"phases": cfg.phasesNow}})
+			break
+		}
 		switch {
 		case before == Phase20AuthSetup || before == Phase20Authorization:
 			st.EndReason = "EV stopped during authorization"
@@ -448,16 +487,25 @@ func loopRes20(res *exi.Response20, cfg Config, st *State, notification int) {
 		res.ControlMode = exi.ModeDynamic
 	}
 	res.Notification, res.NotificationMaxDelay, res.TargetPower, res.Meter = nil, 0, nil, nil
+	reneg := st.Phase == PhaseCharging && st.Reneg == "" && phasesChanged20(cfg, st)
 	if res.ControlMode == exi.ModeDynamic {
 		tp := rat(targetPowerW(st, cfg))
 		if notification == exi.Notif20Terminate {
 			tp = exi.Rat{} // Terminate while decreasing the power (V2G20-1959)
 		}
 		res.TargetPower = &tp
-	} else if st.Reneg == "" && math.Abs(cfg.powerW(cfg.effectiveCurrent())-st.SchedPowerW) >= 1 {
+	} else if !reneg && st.Reneg == "" && math.Abs(cfg.powerW(cfg.effectiveCurrent())-st.SchedPowerW) >= 1 {
 		// The station's power is no longer the schedule's: the EV renegotiates
 		// on the side stream (V2G20-1845); not asked again while it does.
 		n := exi.Notif20ScheduleRenegotiation
+		res.Notification, res.NotificationMaxDelay = &n, notifyMaxDelayS
+	}
+	if reneg {
+		// The phases changed: the EV renegotiates the service (a new
+		// parameter set, ServiceDetail with the new phases); it charges on
+		// the old ones until it stops. Before ScheduleRenegotiation, which
+		// the service renegotiation includes.
+		n := exi.Notif20ServiceRenegotiation
 		res.Notification, res.NotificationMaxDelay = &n, notifyMaxDelayS
 	}
 	if notification >= 0 {
