@@ -360,7 +360,7 @@ int sp20_encode_res(const sp20_res* in, uint8_t* out, size_t cap, size_t* out_le
             d->ServiceDiscoveryRes_isUsed = 1;
             HDR_SET(&r->Header, in);
             r->ResponseCode = rc;
-            r->ServiceRenegotiationSupported = 0;
+            r->ServiceRenegotiationSupported = in->service_renegotiation_supported ? 1 : 0;
             int n = in->n_services > 4 ? 4 : in->n_services;
             for (int i = 0; i < n; i++) {
                 r->EnergyTransferServiceList.Service.array[i].ServiceID = in->service_ids[i];
@@ -696,6 +696,7 @@ int sp20_decode_res(int pt, const uint8_t* data, size_t len, sp20_res* o) {
                 o->service_ids[i] = r->EnergyTransferServiceList.Service.array[i].ServiceID;
                 o->free_service[i] = r->EnergyTransferServiceList.Service.array[i].FreeService;
             }
+            o->service_renegotiation_supported = r->ServiceRenegotiationSupported;
         } else if (d->ServiceDetailRes_isUsed) {
             const struct iso20_ServiceDetailResType* r = &d->ServiceDetailRes;
             o->kind = SP20_SERVICE_DETAIL;

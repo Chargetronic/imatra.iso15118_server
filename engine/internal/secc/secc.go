@@ -84,6 +84,13 @@ type Config struct {
 	// says: an EV left an earlier session of this plug-in in which it was
 	// offered one phase only (phases.rejected). Until the unplug.
 	OfferBoth bool `json:"offer_both,omitempty"`
+	// phasesNow (set by for20): the phases the station would offer now, before
+	// a -20 session's own phases are applied; differs from the session's
+	// when its phases changed (service renegotiation).
+	phasesNow int
+	// stationPhases (set by for20): Phases as configured, before a -20
+	// session's single phase replaced it.
+	stationPhases int
 	// NotifyMaxDelayS: NotificationMaxDelay of the notifications to the EV
 	// (rule notify_max_delay_s).
 	NotifyMaxDelayS int `json:"notify_max_delay_s,omitempty"`
@@ -182,6 +189,10 @@ type State struct {
 	// Standby: the EV paused drawing with PowerDelivery(Standby) and keeps
 	// the loop; PowerDelivery(Start) takes it out (V2G20-1393, -2193).
 	Standby bool `json:"standby,omitempty"`
+	// ServiceReneg: the EV ended charging with SessionStop(ServiceRenegotiation)
+	// and negotiates the service again from ServiceDiscovery, in the same
+	// session (the station asked for it when its phases changed).
+	ServiceReneg bool `json:"service_reneg,omitempty"`
 	// MeterRequested: the EV set MeterInfoRequested; every loop answer then
 	// carries MeterInfo (V2G20-1082) with MeterWh, the energy of this
 	// digital session from the device's readings (updated by the engine).

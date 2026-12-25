@@ -124,6 +124,7 @@ func DecodeISO20Res(pt uint16, data []byte) (*Response20, error) {
 	for i := 0; i < int(r.n_services); i++ {
 		s.Services = append(s.Services, uint16(r.service_ids[i]))
 	}
+	s.ServiceRenegotiationSupported = r.service_renegotiation_supported != 0
 	s.ServiceID = uint16(r.service_id)
 	for i := 0; i < int(r.n_sets); i++ {
 		p := r.sets[i]

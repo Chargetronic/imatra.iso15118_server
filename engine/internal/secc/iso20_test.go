@@ -645,3 +645,111 @@ func TestISO20OnePhaseFromProfile(t *testing.T) {
 		t.Fatalf("pair's target power %v %v", pr.TargetPower, err)
 	}
 }
+
+// The phases change while the EV charges (a profile's number_phases): the
+// loop answer asks for a service renegotiation; the EV stops, goes back to
+// ServiceDiscovery in the same session and gets the single-phase parameter
+// sets, and the pair sent with PowerDeliveryRes(Start) no longer asks.
+func TestISO20ServiceRenegotiationOnPhases(t *testing.T) {
+	e := newEV20(t, "TLSv1.3", cfg20)
+	e.setup(exi.ModeDynamic)
+	if r := e.stepLoop(e.loop(exi.ModeDynamic, 40, 0)); r.Notification != nil {
+		t.Fatalf("notification %d before the phases changed", *r.Notification)
+	}
+	e.cfg.ProfPhases = 1
+	r := e.stepLoop(e.loop(exi.ModeDynamic, 41, 11_000))
+	if r.Notification == nil || *r.Notification != exi.Notif20ServiceRenegotiation {
+		t.Fatalf("notification %v, want ServiceRenegotiation", r.Notification)
+	}
+	if r.TargetPower == nil || r.TargetPower.Float() <= 16*230 {
+		t.Fatalf("target power %v: the EV charges on three phases until it stops", r.TargetPower)
+	}
+	p, err := CachePairOf(e.st, e.cfg, e.now)
+	if err != nil || p == nil {
+		t.Fatalf("pair %v %v", p, err)
+	}
+	if pr, err := exi.DecodeISO20Res(p.PT, p.Res); err != nil || pr.Notification == nil || *pr.Notification != exi.Notif20ServiceRenegotiation {
+		t.Fatalf("pair's notification %v %v", pr.Notification, err)
+	}
+	e.st.CLRes = p.Key // the device has it
+
+	ok(t, e.send(&exi.Request20{Kind: exi.K20PowerDelivery, EVProcessing: ptrTo(0), ChargeProgress: ptrTo(exi.Progress20Stop)}))
+	if ev := e.last.Events; len(ev) != 1 || ev[0].Type != "charging.stopped" || ev[0].Data.(map[string]any)["service_renegotiation"] != true {
+		t.Fatalf("events %+v", ev)
+	}
+	ok(t, e.send(&exi.Request20{Kind: exi.K20SessionStop, ChargingSession: ptrTo(exi.Session20ServiceRenegotiation)}))
+	if e.st.Phase != PhaseServiceDisc || e.last.Close || !e.st.ServiceReneg {
+		t.Fatalf("after SessionStop(ServiceRenegotiation): phase %s, close %v", e.st.Phase, e.last.Close)
+	}
+	r = e.send(&exi.Request20{Kind: exi.K20ServiceDiscovery})
+	ok(t, r)
+	if !r.ServiceRenegotiationSupported {
+		t.Fatal("ServiceRenegotiationSupported not set")
+	}
+	r = e.send(&exi.Request20{Kind: exi.K20ServiceDetail, ServiceID: ptrTo(uint16(exi.ServiceAC))})
+	ok(t, r)
+	set := uint16(0)
+	for _, ps := range r.ParamSets {
+		if ps.Connector != 1 {
+			t.Fatalf("parameter set %+v: want the single-phase connector", ps)
+		}
+		if ps.ControlMode == exi.ModeDynamic {
+			set = ps.ID
+		}
+	}
+	ok(t, e.send(&exi.Request20{Kind: exi.K20ServiceSelection, SelectedServiceID: ptrTo(uint16(exi.ServiceAC)),
+		SelectedParameterSetID: &set}))
+	r = e.send(&exi.Request20{Kind: exi.K20ACChargeParamDisc, MaxPower: &exi.Rat{Value: 7360}, MinPower: &exi.Rat{Value: 1380}})
+	ok(t, r)
+	if r.EVSEMaxPower.Float() != 16*230 {
+		t.Fatalf("EVSE max power %v, want one phase", r.EVSEMaxPower.Float())
+	}
+	ok(t, e.send(&exi.Request20{Kind: exi.K20ScheduleExchange, MaxSupportingPoints: ptrTo(uint16(24)), ControlMode: exi.ModeDynamic,
+		TargetEnergy: &exi.Rat{Value: 20, Exponent: 3}, DepartureTime: ptrTo(uint32(8 * 3600)),
+		MaxEnergy: &exi.Rat{Value: 40, Exponent: 3}, MinEnergy: &exi.Rat{}}))
+	ok(t, e.send(&exi.Request20{Kind: exi.K20PowerDelivery, EVProcessing: ptrTo(0), ChargeProgress: ptrTo(exi.Progress20Start)}))
+	ev := e.last.Events
+	if len(ev) != 1 || ev[0].Type != "charging.started" || ev[0].Data.(map[string]any)["phases"] != 1 {
+		t.Fatalf("events %+v", ev)
+	}
+	// The pair goes out with this answer (the device's one still asks).
+	p, err = CachePairOf(e.st, e.cfg, e.now)
+	if err != nil || p == nil || p.Key == e.st.CLRes {
+		t.Fatalf("no new pair after the renegotiation: %v %v", p, err)
+	}
+	pr, err := exi.DecodeISO20Res(p.PT, p.Res)
+	if err != nil || pr.Notification != nil || pr.TargetPower == nil || pr.TargetPower.Float() != 16*230 {
+		t.Fatalf("pair after the renegotiation: notification %v, target %v, %v", pr.Notification, pr.TargetPower, err)
+	}
+	if r := e.stepLoop(e.loop(exi.ModeDynamic, 42, 3680)); r.Notification != nil || r.TargetPower.Float() != 16*230 {
+		t.Fatalf("loop after the renegotiation: notification %v, target %v", r.Notification, r.TargetPower)
+	}
+
+	// and back to three phases: the one-phase session is offered three again
+	e.cfg.ProfPhases = 0
+	if r := e.stepLoop(e.loop(exi.ModeDynamic, 43, 3680)); r.Notification == nil || *r.Notification != exi.Notif20ServiceRenegotiation {
+		t.Fatalf("notification %v, want ServiceRenegotiation back to three phases", r.Notification)
+	}
+	ok(t, e.send(&exi.Request20{Kind: exi.K20PowerDelivery, EVProcessing: ptrTo(0), ChargeProgress: ptrTo(exi.Progress20Stop)}))
+	ok(t, e.send(&exi.Request20{Kind: exi.K20SessionStop, ChargingSession: ptrTo(exi.Session20ServiceRenegotiation)}))
+	ok(t, e.send(&exi.Request20{Kind: exi.K20ServiceDiscovery}))
+	r = e.send(&exi.Request20{Kind: exi.K20ServiceDetail, ServiceID: ptrTo(uint16(exi.ServiceAC))})
+	ok(t, r)
+	if r.ParamSets[0].Connector != 2 || e.st.OfferedPhases != 3 {
+		t.Fatalf("parameter sets %+v, offered %d: want three phases again", r.ParamSets, e.st.OfferedPhases)
+	}
+}
+
+// SessionStop(ServiceRenegotiation) during authorization ends the session
+// as before: there is no service to renegotiate yet.
+func TestISO20ServiceRenegotiationBeforeServices(t *testing.T) {
+	e := newEV20(t, "TLSv1.3", cfg20)
+	e.handshake()
+	r := e.send(&exi.Request20{Kind: exi.K20SessionSetup, EVCCID: "WVWZZZE1ZMP012345"})
+	e.sid = r.SessionID
+	ok(t, e.send(&exi.Request20{Kind: exi.K20AuthorizationSetup}))
+	e.send(&exi.Request20{Kind: exi.K20SessionStop, ChargingSession: ptrTo(exi.Session20ServiceRenegotiation)})
+	if e.st.Phase != PhaseEnded {
+		t.Fatalf("phase %s", e.st.Phase)
+	}
+}
