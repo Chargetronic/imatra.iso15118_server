@@ -117,6 +117,17 @@ func ts20(st *State, env Env) uint64 {
 	return t
 }
 
+// for20: the configuration a -20 session runs on. A session offered one
+// phase on a three-phase station (ServiceDetail: the profile's number_phases
+// or the rule phases_auto, ADR-006; as ServiceDiscovery in -2) charges on one
+// phase: the parameter sets, the powers and the schedule count one phase.
+func (cfg Config) for20(st *State) Config {
+	if st != nil && st.OfferedPhases == 1 && cfg.Phases == 3 {
+		cfg.Phases = 1
+	}
+	return cfg
+}
+
 // phases20: the station's phase count for the -20 power values.
 func (cfg Config) phases20() int {
 	if cfg.Phases == 3 {
@@ -160,6 +171,7 @@ func rat(v float64) exi.Rat { return exi.MakeRat(v) }
 func fptr(v float64) *float64 { return &v }
 
 func stepISO20(st *State, cfg Config, env Env, pt uint16, payload []byte) (*Result, error) {
+	cfg = cfg.for20(st)
 	if pt == exi.PayloadISO20Reneg {
 		return stepReneg20(st, cfg, env, payload)
 	}
@@ -255,6 +267,11 @@ func step20(st *State, cfg Config, env Env, q *exi.Request20) (*exi.Response20, 
 			return fail(exi.RC20FailedServiceIDInvalid, "service detail of a service not offered")
 		}
 		res.ServiceID = exi.ServiceAC
+		// The phases offered decide the EV's connector for the whole
+		// session, as ServiceDiscovery in -2: one phase on a three-phase
+		// station lowers the minimum and the maximum power.
+		st.OfferedPhases = cfg.offerPhases()
+		cfg = cfg.for20(st)
 		res.ParamSets = paramSets(cfg)
 		st.Phase = Phase20ServiceSelection
 
@@ -526,6 +543,7 @@ func allZero(b []byte) bool {
 // Charging. A renegotiation the station wants is started by the EV
 // (EVSENotification ScheduleRenegotiation in the loop answer).
 func stepReneg20(st *State, cfg Config, env Env, payload []byte) (*Result, error) {
+	cfg = cfg.for20(st)
 	q, err := decode20(exi.PayloadISO20Reneg, st.Reneg, true, payload)
 	if err != nil {
 		return nil, err
@@ -659,6 +677,7 @@ func LoopSample20(pt uint16, payload []byte) (*exi.Request20, error) {
 // with the bit offset of its time stamp, which the device overwrites with the
 // current time when it answers.
 func pair20(st *State, cfg Config, now time.Time) (*Pair, error) {
+	cfg = cfg.for20(st)
 	// Higher than every time stamp the EV has seen; the device writes a
 	// higher one again each time it answers from the pair (V2G20-1537).
 	ts := uint64(now.UnixMicro())

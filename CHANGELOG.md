@@ -11,6 +11,15 @@ Changes to a contract (device protocol, registry and rules, database schema,
 
 ### Added
 
+- ISO 15118-20: one or three phases as in ISO 15118-2. A session on a
+  three-phase station is offered one phase at ServiceDetail when the profile
+  in force asks for it (`number_phases: 1`) or the rule `phases_auto` picks
+  it: single-phase parameter sets, and the powers, the loop and the cache
+  pair count one phase. Before, -20 always offered the station's phases. An
+  EV that leaves after ServiceDetail gets both modes for the rest of the
+  plug-in (`phases.rejected`), as in -2. A change during charging is not
+  done yet (the next session takes it).
+
 - ISO 15118-20: the EVPowerProfile of PowerDeliveryReq is checked against the
   offered schedule in Scheduled mode (V2G20-478, -1559): an entry above the
   schedule's power (per phase when the EV gives power per phase) or power

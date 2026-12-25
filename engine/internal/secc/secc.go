@@ -558,6 +558,8 @@ func (st *State) SinglePhaseLeft(cfg Config) (stage string, left bool) {
 	switch st.Phase {
 	case PhasePaymentSel, PhaseAuthorization, PhaseChargeParam:
 		return "service_discovery", true // left without asking for a mode
+	case Phase20ServiceSelection:
+		return "service_detail", true // -20: left without selecting a parameter set
 	}
 	return "", false
 }
