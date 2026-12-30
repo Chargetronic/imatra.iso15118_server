@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright Contributors to the project. See NOTICE.
 
-fastapi==0.168.3
+fastapi==0.168.5
 uvicorn==0.58.0
-psycopg[binary]==3.3.10
+psycopg[binary]==3.3.11
 psycopg-pool==3.3.4
